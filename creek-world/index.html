@@ -1,0 +1,814 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Creek World</title>
+<link href="https://fonts.googleapis.com/css2?family=Silkscreen&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a calm walk along a creek, hands in the dirt
+   IDEA: a stream table that never ends; the fox carries the world with him
+   PICTURE: the full screen is the live voxel land around the fox, fading into haze
+   COLOUR and TYPE: sky haze, grass, dirt, creek water; Silkscreen title, system sans controls
+   LAYOUT: title + numbers + tools top-left, joystick bottom-left, jump bottom-right */
+html,body{margin:0;height:100%;overflow:hidden;background:#c9e2f2;-webkit-user-select:none;user-select:none}
+canvas{display:block;touch-action:none}
+.hud{position:fixed;left:16px;top:12px;right:16px;color:#fff;pointer-events:none;text-shadow:0 1px 8px rgba(0,0,0,.55)}
+h1{font:400 20px/1.1 Silkscreen,monospace;margin:0}
+.line{font:12.5px/1.35 system-ui,sans-serif;margin:3px 0 0;font-variant-numeric:tabular-nums}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.hud button{pointer-events:auto}
+button{font:600 15px/1 system-ui,sans-serif;color:#fff;background:rgba(15,18,35,.45);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.3);border-radius:999px;min-height:44px;padding:0 14px;white-space:nowrap;cursor:pointer}
+button[aria-pressed=true]{background:#fff;color:#1b2433;text-shadow:none}
+button:focus-visible{outline:2px solid #fff;outline-offset:2px}
+#hint{font:14px/1.4 system-ui,sans-serif;margin:8px 0 0;transition:opacity 1.2s}
+#joy{position:fixed;left:26px;bottom:30px;width:120px;height:120px;border-radius:50%;background:rgba(15,18,35,.28);border:1px solid rgba(255,255,255,.35);pointer-events:none}
+#knob{position:absolute;left:38px;top:38px;width:44px;height:44px;border-radius:50%;background:rgba(255,255,255,.75)}
+#jump{position:fixed;right:26px;bottom:44px;width:84px;height:84px;border-radius:50%;padding:0}
+#busy,#toast{position:fixed;left:50%;transform:translateX(-50%);font:600 15px system-ui,sans-serif;color:#fff;background:rgba(15,18,35,.65);padding:12px 18px;border-radius:999px;display:none;pointer-events:none;white-space:nowrap}
+#busy{top:50%}#toast{bottom:170px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="hud">
+  <h1>Creek World</h1>
+  <p class="line" id="stats">Building…</p>
+  <p class="line" id="mem">Remembered places: none yet</p>
+  <p class="line" id="bag">Bag: empty</p>
+  <div class="row">
+    <button class="tool" data-t="dig" aria-pressed="true">Dig</button>
+    <button class="tool" data-t="build" aria-pressed="false">Build</button>
+    <button class="tool" data-t="water" aria-pressed="false">Water</button>
+    <button id="rain" aria-pressed="false">Rain</button>
+  </div>
+  <p id="hint">Joystick to walk · hold the ground to use a tool · drag to look</p>
+</div>
+<div id="joy"><div id="knob"></div></div>
+<button id="jump">Jump</button>
+<div id="busy">Building…</div>
+<div id="toast"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+{
+/* ================= sizes =================
+   1/8 blocks: each block is 0.5 m.  A tile is 48 m (the size of the old valley).
+   The 3 x 3 tiles around the fox are loaded (144 m x 144 m); everything else is
+   either made fresh from the same recipe or, if you changed it, read back from memory. */
+const S=2,TILE=48,TV=TILE*S,WT=3,NX=TV*WT,NZ=NX,YW=30,NY=YW*S,CS=16,NCX=NX/CS,SEGL=288,CSP=112,SEED=11;
+const cv=document.getElementById('c');
+const renderer=new THREE.WebGLRenderer({canvas:cv,antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio||1,2));
+renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+const scene=new THREE.Scene();
+scene.fog=new THREE.Fog(0xc9e2f2,24,47);
+const camera=new THREE.PerspectiveCamera(60,1,.05,200);
+const hemi=new THREE.HemisphereLight(0xcfe6ff,0x6b5a45,.62);scene.add(hemi);
+const sun=new THREE.DirectionalLight(0xfff2dd,1.1);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);
+sun.shadow.bias=-0.0005;sun.shadow.normalBias=.02;
+Object.assign(sun.shadow.camera,{left:-30,right:30,top:30,bottom:-30,near:1,far:160});
+scene.add(sun,sun.target);
+const SUND=new THREE.Vector3(.55,.9,.35).normalize();
+
+const sky=document.createElement('canvas');sky.width=4;sky.height=256;
+const sx=sky.getContext('2d'),skyTex=new THREE.CanvasTexture(sky);scene.background=skyTex;
+function drawSky(rain){
+  const top=rain?'#5b6878':'#4a86d6',hor=rain?'#aab5c0':'#c9e2f2';
+  const g=sx.createLinearGradient(0,0,0,256);g.addColorStop(0,top);g.addColorStop(.55,hor);g.addColorStop(1,hor);
+  sx.fillStyle=g;sx.fillRect(0,0,4,256);skyTex.needsUpdate=true;
+  scene.fog.color.set(hor);sun.intensity=rain?.55:1.1;hemi.intensity=rain?.75:.62;
+}
+drawSky(false);
+
+/* ================= helpers ================= */
+function mulberry(a){return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function noise2(r){
+  const g=new Float32Array(65536);for(let i=0;i<65536;i++)g[i]=r();
+  const v=(a,b)=>g[((a&255)<<8)|(b&255)];
+  return(x,y)=>{const xi=Math.floor(x),yi=Math.floor(y),xf=x-xi,yf=y-yi,u=xf*xf*(3-2*xf),w=yf*yf*(3-2*yf);
+    const a=v(xi,yi)+(v(xi+1,yi)-v(xi,yi))*u,b=v(xi,yi+1)+(v(xi+1,yi+1)-v(xi,yi+1))*u;return a+(b-a)*w}
+}
+function fbm(n,x,y,o){let s=0,a=.5,f=1,t=0;for(let i=0;i<o;i++){s+=a*n(x*f,y*f);t+=a;a*=.5;f*=2}return s/t}
+const ss=(e0,e1,x)=>{const t=Math.min(1,Math.max(0,(x-e0)/(e1-e0)));return t*t*(3-2*t)};
+const sq=v=>v*v,frac=v=>v-Math.floor(v);
+function hexes(list){const a=new Float32Array(list.length*3);list.forEach((h,i)=>{a[i*3]=(h>>16&255)/255;a[i*3+1]=(h>>8&255)/255;a[i*3+2]=(h&255)/255});return a}
+const jit=(x,y,z)=>{let h=Math.imul(x*73856093^y*19349663^z*83492791,0x9E3779B1);h^=h>>>15;return((h>>>0)%1000)/1000-.5};
+function hr(x,z,k){let h=(Math.imul(x,374761393)+Math.imul(z,668265263)+Math.imul(k,2246822519)+Math.imul(SEED,1013904223))|0;h=Math.imul(h^(h>>>13),1274126177);h^=h>>>16;return(h>>>0)/4294967296}
+const nz=noise2(mulberry(SEED));
+
+/* ================= mesher: only faces touching air; blocks outside the loaded area count as solid ================= */
+const AX=[0,0,1,1,2,2],SG=[-1,1,-1,1,-1,1],UA=[1,2,0],VA=[2,0,1],CP=[0,0,1,0,1,1,0,1],CN=[0,0,0,1,1,1,1,0],AOF=[.55,.72,.87,1];
+function meshRegion(g,GX,GY,GZ,x0,x1,z0,z1,yMax,colorFn,edgeSolid){
+  let cap=4096,rec=new Uint32Array(cap),rd=new Uint8Array(cap),nf=0;
+  const add=(i,d)=>{if(nf===cap){cap*=2;const a=new Uint32Array(cap);a.set(rec);rec=a;const b=new Uint8Array(cap);b.set(rd);rd=b}rec[nf]=i;rd[nf++]=d};
+  const SZ=GX*GY,yT=Math.min(yMax,GY-1),E=!edgeSolid;
+  for(let z=z0;z<z1;z++)for(let x=x0;x<x1;x++){
+    const base=(z*GX+x)*GY;
+    for(let y=0;y<=yT;y++){
+      const i=base+y;if(!g[i])continue;
+      if(x===0?E:!g[i-GY])add(i,0);
+      if(x===GX-1?E:!g[i+GY])add(i,1);
+      if(y>0&&!g[i-1])add(i,2);
+      if(y===GY-1||!g[i+1])add(i,3);
+      if(z===0?E:!g[i-SZ])add(i,4);
+      if(z===GZ-1?E:!g[i+SZ])add(i,5);
+    }
+  }
+  if(!nf)return null;
+  const pos=new Int16Array(nf*12),nor=new Int8Array(nf*12),col=new Uint8Array(nf*12),idx=new Uint32Array(nf*6);
+  const sol=(x,y,z)=>(x<0||x>=GX||z<0||z>=GZ||y<0||y>=GY)?0:(g[(z*GX+x)*GY+y]?1:0);
+  const q=[0,0,0],w=[0,0,0],c=[0,0,0],ao=[0,0,0,0];
+  for(let f=0;f<nf;f++){
+    const i=rec[f],d=rd[f],ci=(i/GY)|0,y=i-ci*GY,z=(ci/GX)|0,x=ci-z*GX;
+    const a=AX[d],s=SG[d],u=UA[a],v=VA[a],cs=s>0?CP:CN;
+    colorFn(g[i],x,y,z,c);
+    for(let k=0;k<4;k++){
+      const cu=cs[k*2],cvv=cs[k*2+1],du=cu?1:-1,dv=cvv?1:-1;
+      q[0]=x;q[1]=y;q[2]=z;q[a]+=s;
+      q[u]+=du;const s1=sol(q[0],q[1],q[2]);
+      q[v]+=dv;const cc=sol(q[0],q[1],q[2]);
+      q[u]-=du;const s2=sol(q[0],q[1],q[2]);
+      const o=(s1&&s2)?0:3-(s1+s2+cc);ao[k]=o;
+      w[0]=x;w[1]=y;w[2]=z;w[a]+=s>0?1:0;w[u]+=cu;w[v]+=cvv;
+      const vb=f*12+k*3;pos[vb]=w[0]-x0;pos[vb+1]=w[1];pos[vb+2]=w[2]-z0;nor[vb+a]=127*s;
+      const m=AOF[o]*255;col[vb]=Math.min(255,c[0]*m);col[vb+1]=Math.min(255,c[1]*m);col[vb+2]=Math.min(255,c[2]*m);
+    }
+    const b=f*4,ib=f*6;
+    if(ao[0]+ao[2]<ao[1]+ao[3]){idx[ib]=b+1;idx[ib+1]=b+2;idx[ib+2]=b+3;idx[ib+3]=b+1;idx[ib+4]=b+3;idx[ib+5]=b}
+    else{idx[ib]=b;idx[ib+1]=b+1;idx[ib+2]=b+2;idx[ib+3]=b;idx[ib+4]=b+2;idx[ib+5]=b+3}
+  }
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.BufferAttribute(pos,3));
+  geo.setAttribute('normal',new THREE.BufferAttribute(nor,3,true));
+  geo.setAttribute('color',new THREE.BufferAttribute(col,3,true));
+  geo.setIndex(new THREE.BufferAttribute(idx,1));
+  geo.computeBoundingSphere();
+  return{geo,faces:nf};
+}
+
+/* ================= ground materials =================
+   1 grass 2 dirt 3 sand 4 gravel 5 stone 6 bedrock 7 wood 8 leaves 9 pine needles */
+const TP=hexes([0,0x6aa84f,0x7a5638,0xd9c48c,0x9a9188,0x77736e,0x3b3735,0x6b4a2f,0x4f9a3d,0x2f6a3e]);
+const GA=hexes([0x5a9443]),GB=hexes([0x86b552]);
+const ER=[0,.55,.6,1,.4,.04,0,.05,.5,.5],LOOSE=[0,0,0,1,1,0,0,0,0,0];
+const NAMES=['','dirt','dirt','sand','gravel','stone','','wood','',''];
+const voxMat=new THREE.MeshStandardMaterial({roughness:.95,metalness:0,vertexColors:true});
+const waterMat=new THREE.MeshStandardMaterial({vertexColors:true,transparent:true,opacity:.8,roughness:.12,metalness:.1,depthWrite:false});
+
+/* ================= the recipe for the endless land =================
+   Creeks run north to south every 112 m. Each creek is made of 288 m runs:
+   a spring at the top, a creek that falls 10 m, then a pond. Hills fill the rest. */
+const T={h:0,st:0,d:0,cs:0,pd:99,lev:-1,spring:0,flow:0,tint:0,forest:0};
+const cxAt=(k,zm)=>k*CSP+56+18*Math.sin(zm*.013+k*2.1)+40*(nz(zm*.006+k*7.3,k*3.1+50)-.5);
+function terrainAt(xm,zm){
+  const k0=Math.round((xm-56)/CSP);let d=1e9,kb=k0;
+  for(let k=k0-1;k<=k0+1;k++){const dd=Math.abs(xm-cxAt(k,zm));if(dd<d){d=dd;kb=k}}
+  const sz=zm+kb*97,u=frac(sz/SEGL);
+  let bed;if(u<.07)bed=14;else if(u<.82)bed=14-10*(u-.07)/.75;else if(u<.94)bed=4;else bed=4+10*ss(.94,1,u);
+  const cs=ss(.03,.07,u)*(1-ss(.9,.95,u));
+  const zp=(Math.floor(sz/SEGL)+.88)*SEGL-kb*97,pd=Math.hypot(xm-cxAt(kb,zp),zm-zp);
+  const base=15+12*(fbm(nz,xm/160,zm/160,3)-.5)+6*(fbm(nz,xm/40+9,zm/40,3)-.5);
+  const v=bed+1.3+Math.max(0,d-2.2)*.16+Math.max(0,d-12)*.12;
+  let h=Math.min(v,Math.max(base,bed+4));
+  h-=1.6*Math.exp(-sq(d/1.5))*cs;
+  if(pd<34){const hp=pd<22?4.6-2.8*(1-sq(pd/22)):4.6+(pd-22)*.35;h=Math.min(h,hp)}
+  h=Math.max(1.5,Math.min(YW-3,h));
+  T.h=h;T.d=d;T.cs=cs;T.pd=pd;T.st=h-2.5-fbm(nz,xm*.1+5,zm*.1,2)*2;
+  T.lev=pd<22?4.6:(cs>.5&&d<1.7&&u>=.07&&u<.82)?bed+.55:-1;
+  T.spring=(u>=.07&&u<.085&&d<1&&cs>.5)?1:0;
+  T.flow=(cs>.5&&d<1.5&&u>.085&&u<.8)?1:0;
+  T.tint=Math.min(1,Math.max(0,(fbm(nz,xm*.04+90,zm*.04,3)-.3)*2));
+  T.forest=fbm(nz,xm/70+33,zm/70,3);
+  return T;
+}
+
+/* ================= loaded window ================= */
+const N3=NX*NZ*NY;
+const mat=new Uint8Array(N3),water=new Float32Array(N3),sed=new Float32Array(N3),acc=new Float32Array(N3);
+const wflag=new Uint8Array(N3),fflag=new Uint8Array(N3);
+const colTop=new Int16Array(NX*NZ),tint=new Float32Array(NX*NZ),colLev=new Int16Array(NX*NZ),colFlag=new Uint8Array(NX*NZ);
+const tileEdited=new Uint8Array(WT*WT);
+let wtx=0,wtz=0,ox=0,oz=0;
+let act=[],fq=[],springCells=[],inflow=[],raining=false,tickN=0,eroded=0,settled=0;
+const memory=new Map();let memBytes=0;
+const bag=new Float64Array(10);
+const idx=(x,y,z)=>(z*NX+x)*NY+y;
+const D4=[[1,0],[-1,0],[0,1],[0,-1]];
+const chunks=new Map();const chunkFaces=new Map();let dirty=new Set();
+function wake(i){if(!wflag[i]){wflag[i]=1;act.push(i)}}
+function qFall(i){if(!fflag[i]){fflag[i]=1;fq.push(i)}}
+function markDirty(x,z){
+  const cx=(x/CS)|0,cz=(z/CS)|0,ci=cz*NCX+cx;dirty.add(ci);
+  if(x%CS===0&&cx>0)dirty.add(ci-1);if(x%CS===CS-1&&cx<NCX-1)dirty.add(ci+1);
+  if(z%CS===0&&cz>0)dirty.add(ci-NCX);if(z%CS===CS-1&&cz<NCX-1)dirty.add(ci+NCX);
+  tileEdited[((z/TV)|0)*WT+((x/TV)|0)]=1;
+}
+function touchAround(i,x,y,z){
+  if(y<NY-1){const u=i+1;if(water[u]>0)wake(u);if(mat[u])qFall(u)}
+  if(y>0&&water[i-1]>0)wake(i-1);
+  for(const[dx,dz]of D4){const xx=x+dx,zz=z+dz;if(xx<0||zz<0||xx>=NX||zz>=NZ)continue;
+    const j=idx(xx,y,zz);if(water[j]>0)wake(j);if(mat[j])qFall(j);if(y<NY-1&&mat[j+1])qFall(j+1)}
+}
+function clearSolid(i){
+  const m=mat[i];if(!m)return 0;
+  mat[i]=0;acc[i]=0;
+  const col=(i/NY)|0,y=i-col*NY,z=(col/NX)|0,x=col-z*NX;
+  if(colTop[col]===y){let t=y-1;const b=col*NY;while(t>=0&&!mat[b+t])t--;colTop[col]=t}
+  markDirty(x,z);touchAround(i,x,y,z);return m;
+}
+function placeSolid(i,m){
+  if(mat[i])return false;
+  const col=(i/NY)|0,y=i-col*NY,z=(col/NX)|0,x=col-z*NX;
+  if(water[i]>0){if(y<NY-1){water[i+1]+=water[i];sed[i+1]+=sed[i];wake(i+1)}water[i]=0;sed[i]=0}
+  mat[i]=m;acc[i]=0;if(y>colTop[col])colTop[col]=y;
+  markDirty(x,z);qFall(i);return true;
+}
+function moveSolid(i,j){
+  const m=mat[i],wj=water[j],sj=sed[j];
+  water[j]=0;sed[j]=0;clearSolid(i);placeSolid(j,m);
+  if(wj>0){water[i]+=wj;sed[i]+=sj;wake(i)}
+}
+
+/* ---- make one tile (fresh from the recipe, or read back from memory) ---- */
+function genTile(lx,lz){
+  const tx=wtx+lx,tz=wtz+lz,saved=memory.get(tx+','+tz),x0=lx*TV,z0=lz*TV;
+  for(let z=z0;z<z0+TV;z++){const b=(z*NX+x0)*NY,e=b+TV*NY;mat.fill(0,b,e);water.fill(0,b,e);sed.fill(0,b,e);acc.fill(0,b,e)}
+  for(let z=z0;z<z0+TV;z++)for(let x=x0;x<x0+TV;x++){
+    terrainAt((ox+x+.5)/S,(oz+z+.5)/S);
+    const col=z*NX+x;tint[col]=T.tint;colLev[col]=T.lev>0?Math.round(T.lev*S):-1;colFlag[col]=T.spring|(T.flow<<1);
+    if(saved)continue;
+    const hv=Math.round(T.h*S),st=Math.round(T.st*S),chan=(T.cs>.3&&T.d<2.1)||T.pd<23,bank=T.cs>.3&&T.d<2.8,b=col*NY;
+    for(let y=0;y<=hv;y++){
+      const dv=hv-y;let m;
+      if(y===0)m=6;else if(y<=st)m=5;
+      else if(chan)m=dv<S?3:dv<2*S?4:2;
+      else if(bank)m=dv<S?3:2;
+      else m=dv===0?1:2;
+      mat[b+y]=m;
+    }
+    colTop[col]=hv;
+  }
+  if(saved)decodeTile(saved,x0,z0);else trees(x0,z0);
+  for(let z=z0;z<z0+TV;z++)for(let x=x0;x<x0+TV;x++){
+    const col=z*NX+x,L=colLev[col];if(L<0)continue;
+    for(let y=colTop[col]+1;y<L&&y<NY;y++){const i=col*NY+y;if(!mat[i])water[i]=1}
+  }
+  tileEdited[lz*WT+lx]=0;
+}
+function trees(x0,z0){
+  const gx0=ox+x0,gz0=oz+z0,gx1=gx0+TV,gz1=gz0+TV,G=6;
+  const put=(x,y,z,m)=>{if(x<gx0||x>=gx1||z<gz0||z>=gz1||y<1||y>=NY)return;const c=(z-oz)*NX+(x-ox),i=c*NY+y;if(!mat[i]){mat[i]=m;if(y>colTop[c])colTop[c]=y}};
+  for(let tcz=Math.floor((gz0-10)/G);tcz<=Math.floor((gz1+10)/G);tcz++)for(let tcx=Math.floor((gx0-10)/G);tcx<=Math.floor((gx1+10)/G);tcx++){
+    const r=hr(tcx,tcz,1);if(r>.32)continue;
+    const cx=tcx*G+((hr(tcx,tcz,2)*G)|0),cz=tcz*G+((hr(tcx,tcz,3)*G)|0);
+    terrainAt((cx+.5)/S,(cz+.5)/S);
+    if(r>.01+.3*ss(.46,.64,T.forest))continue;
+    if(T.d<4.5||T.pd<26||T.h>21)continue;
+    const g=Math.round(T.h*S),pine=hr(tcx,tcz,4)<.45,th=(pine?4:5)+((hr(tcx,tcz,5)*3)|0);
+    for(let y=g+1;y<=g+th;y++)put(cx,y,cz,7);
+    if(pine){
+      for(let L=0;L<9;L++){const rr=3.3*(1-L/9)*((L&1)?.8:1),ri=Math.ceil(rr);
+        for(let dz=-ri;dz<=ri;dz++)for(let dx=-ri;dx<=ri;dx++)if(dx*dx+dz*dz<=rr*rr+.3)put(cx+dx,g+th-2+L,cz+dz,9)}
+    }else{
+      const R=3.6,cy=g+th+2;
+      for(let dy=-4;dy<=4;dy++)for(let dz=-4;dz<=4;dz++)for(let dx=-4;dx<=4;dx++){
+        if(cy+dy<=g+th-1)continue;const d2=dx*dx+dy*dy*1.3+dz*dz;
+        if(d2<=R*R&&(d2<R*R*.6||hr(cx+dx*7,cz+dz*13,6+dy)>.3))put(cx+dx,cy+dy,cz+dz,8);
+      }
+    }
+  }
+}
+/* ---- memory: a changed tile is stored as runs of the same block ---- */
+function encodeTile(x0,z0){
+  const out=[];
+  for(let z=z0;z<z0+TV;z++)for(let x=x0;x<x0+TV;x++){
+    const b=(z*NX+x)*NY;let v=mat[b],c=1;
+    for(let y=1;y<NY;y++){const m=mat[b+y];if(m===v&&c<255)c++;else{out.push(v,c);v=m;c=1}}
+    out.push(v,c);
+  }
+  return Uint8Array.from(out);
+}
+function decodeTile(buf,x0,z0){
+  let p=0,v=0,c=0;
+  for(let z=z0;z<z0+TV;z++)for(let x=x0;x<x0+TV;x++){
+    const b=(z*NX+x)*NY;let top=-1;
+    for(let y=0;y<NY;y++){if(!c){v=buf[p++];c=buf[p++]}mat[b+y]=v;if(v)top=y;c--}
+    colTop[z*NX+x]=top;
+  }
+}
+function remember(lx,lz){
+  const key=(wtx+lx)+','+(wtz+lz),old=memory.get(key);
+  const buf=encodeTile(lx*TV,lz*TV);
+  memBytes+=buf.byteLength-(old?old.byteLength:0);memory.set(key,buf);
+}
+function rebuildLists(){
+  springCells=[];inflow=[];
+  for(let col=0;col<NX*NZ;col++){
+    const f=colFlag[col];if(!f)continue;
+    if(f&1)for(let y=colTop[col]+1;y<=colTop[col]+2&&y<NY;y++)springCells.push(col*NY+y);
+  }
+  for(let x=0;x<NX;x++){if(!(colFlag[x]&2))continue;const L=colLev[x];for(let y=colTop[x]+1;y<L;y++)inflow.push(x*NY+y)}
+}
+function rescanWater(){
+  wflag.fill(0);fflag.fill(0);act=[];fq=[];
+  for(let i=0;i<N3;i++)if(water[i]>0)wake(i);
+}
+function loadWindow(ctx,ctz){
+  wtx=ctx-1;wtz=ctz-1;ox=wtx*TV;oz=wtz*TV;
+  for(let lz=0;lz<WT;lz++)for(let lx=0;lx<WT;lx++)genTile(lx,lz);
+  rescanWater();rebuildLists();
+  for(const m of chunks.values()){terrain.remove(m);m.geometry.dispose()}chunks.clear();chunkFaces.clear();
+  dirty=new Set();for(let i=0;i<NCX*NCX;i++)dirty.add(i);
+}
+/* ---- slide the loaded window one tile when the fox walks into the next tile ---- */
+function shiftWindow(dx,dz){
+  if(Math.abs(dx)>1||Math.abs(dz)>1){for(let lz=0;lz<WT;lz++)for(let lx=0;lx<WT;lx++)if(tileEdited[lz*WT+lx])remember(lx,lz);loadWindow(wtx+1+dx,wtz+1+dz);return}
+  for(let lz=0;lz<WT;lz++)for(let lx=0;lx<WT;lx++){
+    const leaving=(dx>0&&lx===0)||(dx<0&&lx===WT-1)||(dz>0&&lz===0)||(dz<0&&lz===WT-1);
+    if(leaving&&tileEdited[lz*WT+lx])remember(lx,lz);
+    else if(!leaving&&tileEdited[lz*WT+lx])remember(lx,lz);
+  }
+  const cellArrs=[mat,water,sed,acc],colArrs=[colTop,tint,colLev,colFlag];
+  if(dx){
+    for(const[arrs,per]of[[cellArrs,NY],[colArrs,1]])for(const a of arrs)for(let z=0;z<NZ;z++){
+      const row=z*NX*per;
+      if(dx>0)a.copyWithin(row,row+TV*per,row+NX*per);else a.copyWithin(row+TV*per,row,row+(NX-TV)*per);
+    }
+  }
+  if(dz){
+    for(const[arrs,per]of[[cellArrs,NY],[colArrs,1]])for(const a of arrs){
+      const sh=TV*NX*per,len=NZ*NX*per;
+      if(dz>0)a.copyWithin(0,sh,len);else a.copyWithin(sh,0,len-sh);
+    }
+  }
+  wtx+=dx;wtz+=dz;ox=wtx*TV;oz=wtz*TV;
+  for(let lz=0;lz<WT;lz++)for(let lx=0;lx<WT;lx++){
+    const fresh=(dx>0&&lx===WT-1)||(dx<0&&lx===0)||(dz>0&&lz===WT-1)||(dz<0&&lz===0);
+    if(fresh)genTile(lx,lz);else tileEdited[lz*WT+lx]=0;
+  }
+  rescanWater();rebuildLists();
+  const keep=new Set();for(let cz=0;cz<NCX;cz++)for(let cx=0;cx<NCX;cx++)keep.add(((oz/CS)+cz)+','+((ox/CS)+cx));
+  for(const[k,m]of chunks)if(!keep.has(k)){terrain.remove(m);m.geometry.dispose();chunks.delete(k);chunkFaces.delete(k)}
+  dirty=new Set();for(let i=0;i<NCX*NCX;i++)dirty.add(i);
+}
+const tcol=(m,x,y,z,c)=>{
+  const k=m*3;let r=TP[k],g=TP[k+1],b=TP[k+2];
+  if(m===1){const t=tint[z*NX+x];r=GA[0]+(GB[0]-GA[0])*t;g=GA[1]+(GB[1]-GA[1])*t;b=GA[2]+(GB[2]-GA[2])*t}
+  const f=1+jit(x+ox,y,z+oz)*.16;c[0]=r*f;c[1]=g*f;c[2]=b*f;
+};
+const terrain=new THREE.Group();scene.add(terrain);
+function remesh(ci){
+  const cx=ci%NCX,cz=(ci/NCX)|0,x0=cx*CS,z0=cz*CS,key=((oz/CS)+cz)+','+((ox/CS)+cx);
+  let ym=0;for(let z=z0;z<z0+CS;z++)for(let x=x0;x<x0+CS;x++){const t=colTop[z*NX+x];if(t>ym)ym=t}
+  const r=meshRegion(mat,NX,NY,NZ,x0,x0+CS,z0,z0+CS,ym+1,tcol,true);
+  const old=chunks.get(key);if(old){terrain.remove(old);old.geometry.dispose();chunks.delete(key)}
+  chunkFaces.set(key,0);
+  if(r){const m=new THREE.Mesh(r.geo,voxMat);m.scale.setScalar(1/S);m.position.set((ox+x0)/S,0,(oz+z0)/S);
+    m.castShadow=m.receiveShadow=true;terrain.add(m);chunks.set(key,m);chunkFaces.set(key,r.faces)}
+}
+
+/* ================= water, sediment, gravity (same rules as the Creek Sandbox) ================= */
+const EPS=.004,KC=2.5,KE=.08,KD=.05,VCRIT=.08;
+function moveW(i,j,f){const wi=water[i];if(wi<=0||f<=0)return;const ds=sed[i]*f/wi;water[i]=wi-f;water[j]+=f;sed[i]-=ds;sed[j]+=ds;wake(j)}
+function erodeSolid(j,i,a){const v=acc[j]+a;if(v>=1){clearSolid(j);sed[i]+=1;eroded++}else acc[j]=v}
+function stepWater(){
+  const list=act;act=[];
+  for(let n=0;n<list.length;n++)wflag[list[n]]=0;
+  const L=list.length,rev=tickN&1;
+  for(let n0=0;n0<L;n0++){
+    const i=list[rev?L-1-n0:n0];
+    if(mat[i]||water[i]<=EPS){water[i]=0;sed[i]=0;continue}
+    const col=(i/NY)|0,y=i-col*NY,z=(col/NX)|0,x=col-z*NX;
+    let flux=0;
+    if(y>0&&!mat[i-1]){const room=1-water[i-1];if(room>0){const f=Math.min(water[i],room);moveW(i,i-1,f);flux+=f*1.5}}
+    const w0=water[i];
+    if(w0>EPS){
+      for(let k=0;k<4;k++){
+        const xx=x+D4[k][0],zz=z+D4[k][1];
+        if(zz>=NZ){const f=w0*.3,ds=sed[i]*f/water[i];water[i]-=f;sed[i]-=ds;flux+=f;continue}   // creek leaves downstream
+        if(xx<0||zz<0||xx>=NX)continue;
+        const j=idx(xx,y,zz);if(mat[j])continue;
+        const wn=water[j];if(wn<w0){const f=(w0-wn)*(mat[j-1]||water[j-1]>.9?.24:.3);moveW(i,j,f);flux+=f}
+      }
+    }
+    if(water[i]>1&&y<NY-1&&!mat[i+1])moveW(i,i+1,water[i]-1);
+    const w=water[i];
+    if(w>EPS){
+      /* Creek Care rule: carrying power grows with the square of speed above a critical speed */
+      const sp=flux/(w+.03),ex=Math.max(sp-VCRIT,0),cap=Math.min(KC*ex*ex,.25)*w+.02*flux,s=sed[i];
+      if(s<cap&&ex>0){
+        const d=(cap-s)*KE;
+        if(y>0){const b=i-1,m=mat[b];if(m&&ER[m]>0&&m!==6)erodeSolid(b,i,d*.6*ER[m])}
+        for(let k=0;k<4;k++){const xx=x+D4[k][0],zz=z+D4[k][1];if(xx<0||zz<0||xx>=NX||zz>=NZ)continue;
+          const j=idx(xx,y,zz),m=mat[j];if(m&&ER[m]>0&&m!==6)erodeSolid(j,i,d*.12*ER[m])}
+      }else if(s>cap){
+        const dp=(s-cap)*KD;sed[i]-=dp;acc[i]+=dp;
+        if(acc[i]>=1&&y>0&&mat[i-1]){acc[i]-=1;placeSolid(i,3);settled++}
+      }
+      if(flux<.002&&(y===NY-1||!water[i+1]))water[i]-=w<.03?.001:.00015;
+    }
+    if(!mat[i]&&water[i]>EPS)wake(i);else if(!mat[i]){water[i]=0;sed[i]=0}
+  }
+}
+function isWet(x,y,z,i){
+  if(y<NY-1&&water[i+1]>.2)return true;
+  for(const[dx,dz]of D4){const xx=x+dx,zz=z+dz;if(xx<0||zz<0||xx>=NX||zz>=NZ)continue;if(water[idx(xx,y,zz)]>.2)return true}
+  return false;
+}
+function stepFalls(){
+  if(!fq.length)return;
+  const list=fq;fq=[];
+  for(const i of list)fflag[i]=0;
+  let budget=8000;
+  for(const i of list){
+    if(budget--<=0){qFall(i);continue}
+    const m=mat[i];if(!m||m>5)continue;
+    const col=(i/NY)|0,y=i-col*NY;if(y===0)continue;
+    const z=(col/NX)|0,x=col-z*NX;
+    if(!mat[i-1]){
+      let sup=0;
+      for(const[dx,dz]of D4){const xx=x+dx,zz=z+dz;if(xx<0||zz<0||xx>=NX||zz>=NZ||mat[idx(xx,y,zz)])sup++}
+      if(LOOSE[m]||(m===5?sup===0:sup<2)){moveSolid(i,i-1);continue}
+    }
+    if(LOOSE[m]||((m===1||m===2)&&isWet(x,y,z,i)&&Math.random()<.35)){
+      const o=(Math.random()*4)|0;
+      for(let k=0;k<4;k++){
+        const dd=D4[(o+k)&3],xx=x+dd[0],zz=z+dd[1];
+        if(xx<0||zz<0||xx>=NX||zz>=NZ)continue;
+        const j=idx(xx,y,zz);if(!mat[j]&&!mat[j-1]){moveSolid(i,j-1);break}
+      }
+    }
+  }
+}
+function tick(){
+  for(const i of springCells)if(!mat[i]){water[i]=1;wake(i)}
+  for(const i of inflow)if(!mat[i]){water[i]=1;wake(i)}
+  if(raining){
+    const nd=Math.round(NX*NZ*.0015);
+    for(let k=0;k<nd;k++){
+      const x=(Math.random()*NX)|0,z=(Math.random()*NZ)|0,y=colTop[z*NX+x]+1;
+      if(y<NY){const i=idx(x,y,z);water[i]=Math.min(1,water[i]+.35);wake(i)}
+    }
+  }
+  stepWater();stepFalls();tickN++;
+}
+
+/* ---- water drawing: one mesh, rebuilt ten times a second ---- */
+let wCap=0,wGeo=null,wPos,wNor,wCol,waterFaces=0,wf=0;
+const waterMesh=new THREE.Mesh(new THREE.BufferGeometry(),waterMat);
+waterMesh.frustumCulled=false;waterMesh.receiveShadow=true;waterMesh.renderOrder=2;scene.add(waterMesh);
+function ensureW(n){
+  if(n<=wCap)return;
+  const oP=wPos,oN=wNor,oC=wCol;
+  wCap=Math.max(8192,n*1.5|0);
+  wPos=new Float32Array(wCap*12);wNor=new Int8Array(wCap*12);wCol=new Uint8Array(wCap*12);
+  if(oP){wPos.set(oP);wNor.set(oN);wCol.set(oC)}
+  const ix=new Uint32Array(wCap*6);for(let f=0;f<wCap;f++){const b=f*4,o=f*6;ix[o]=b;ix[o+1]=b+1;ix[o+2]=b+2;ix[o+3]=b;ix[o+4]=b+2;ix[o+5]=b+3}
+  if(wGeo)wGeo.dispose();
+  wGeo=new THREE.BufferGeometry();
+  wGeo.setAttribute('position',new THREE.BufferAttribute(wPos,3).setUsage(THREE.DynamicDrawUsage));
+  wGeo.setAttribute('normal',new THREE.BufferAttribute(wNor,3,true).setUsage(THREE.DynamicDrawUsage));
+  wGeo.setAttribute('color',new THREE.BufferAttribute(wCol,3,true).setUsage(THREE.DynamicDrawUsage));
+  wGeo.setIndex(new THREE.BufferAttribute(ix,1));
+  waterMesh.geometry=wGeo;
+}
+const QV=[[[0,0,0],[0,0,1],[0,1,1],[0,1,0]],[[1,0,0],[1,1,0],[1,1,1],[1,0,1]],null,null,[[0,0,0],[0,1,0],[1,1,0],[1,0,0]],[[0,0,1],[1,0,1],[1,1,1],[0,1,1]]];
+const TOPQ=[[0,0],[0,1],[1,1],[1,0]],SIDE=[[-1,0,0],[1,0,1],[0,-1,4],[0,1,5]];
+function emitW(x,y0,y1,z,d,cr,cg,cb){
+  if(wf>=wCap)ensureW(wCap*2);
+  const b=wf*12;
+  if(d===3){for(let k=0;k<4;k++){wPos[b+k*3]=x+TOPQ[k][0];wPos[b+k*3+1]=y1;wPos[b+k*3+2]=z+TOPQ[k][1];wNor[b+k*3]=0;wNor[b+k*3+1]=127;wNor[b+k*3+2]=0}}
+  else{const P=QV[d],a=AX[d],s=SG[d];
+    for(let k=0;k<4;k++){wPos[b+k*3]=x+P[k][0];wPos[b+k*3+1]=P[k][1]?y1:y0;wPos[b+k*3+2]=z+P[k][2];
+      wNor[b+k*3]=a===0?127*s:0;wNor[b+k*3+1]=0;wNor[b+k*3+2]=a===2?127*s:0}}
+  for(let k=0;k<4;k++){wCol[b+k*3]=cr;wCol[b+k*3+1]=cg;wCol[b+k*3+2]=cb}
+  wf++;
+}
+function rebuildWater(){
+  ensureW(act.length*2+64);wf=0;
+  for(let n=0;n<act.length;n++){
+    const i=act[n],w=water[i];if(w<.03||mat[i])continue;
+    const col=(i/NY)|0,y=i-col*NY,z=(col/NX)|0,x=col-z*NX,h=Math.min(1,w);
+    const tb=Math.min(1,sed[i]/(w+.02)*4);
+    const cr=(63+77*tb)|0,cg=(140-30*tb)|0,cb=(198-128*tb)|0;
+    if(y===NY-1||(!mat[i+1]&&water[i+1]<.03))emitW(x,y,y+h,z,3,cr,cg,cb);
+    for(const[dx,dz,d]of SIDE){
+      const xx=x+dx,zz=z+dz;if(xx<0||zz<0||xx>=NX||zz>=NZ)continue;
+      const j=idx(xx,y,zz);if(mat[j])continue;
+      const wn=Math.min(1,water[j]);if(wn<h-.05)emitW(x,y+wn,y+h,z,d,cr,cg,cb);
+    }
+  }
+  waterFaces=wf;
+  for(const k of['position','normal','color']){const at=wGeo.attributes[k];at.updateRange.offset=0;at.updateRange.count=wf*12;at.needsUpdate=true}
+  wGeo.setDrawRange(0,wf*6);
+  waterMesh.scale.setScalar(1/S);waterMesh.position.set(ox/S,0,oz/S);
+}
+
+/* ================= the fox: built from smooth shapes, then turned into tiny blocks =================
+   FU = one design unit (the old fox's block). FK = blocks per unit, so FK=3 makes each block 1/27 of the old one. */
+const FU=1.6/35,FK=3;
+const FP=hexes([0,0xe2701f,0xf3dcb2,0x5a2e1c,0x6e3f24,0x8b5530,0xd9a92e,0x2f9c86,0x237a68,0x8a5232,0x6b3a22,0x2b1a14,0xf8f4ec,0x1e1414,0xe88a78,0xf08a3a]);
+const [OR,CR,DK,BT,CF,GD,TL,TD,SA,ST,EY,WH,NO,BL,LO]=[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15];
+const ell=(x,y,z,cx,cy,cz,rx,ry,rz)=>sq((x-cx)/rx)+sq((y-cy)/ry)+sq((z-cz)/rz)<=1;
+function capD(x,y,z,ax,ay,az,bx,by,bz){const ux=bx-ax,uy=by-ay,uz=bz-az,t=Math.max(0,Math.min(1,((x-ax)*ux+(y-ay)*uy+(z-az)*uz)/(ux*ux+uy*uy+uz*uz)));return Math.hypot(x-ax-ux*t,y-ay-uy*t,z-az-uz*t)}
+function rbox(x,y,z,cx,cy,cz,hx,hy,hz,r){const dx=Math.abs(x-cx),dy=Math.abs(y-cy),dz=Math.abs(z-cz);if(dx>hx||dy>hy||dz>hz)return false;return Math.hypot(Math.max(dx-hx+r,0),Math.max(dy-hy+r,0),Math.max(dz-hz+r,0))<=r}
+function ear(x,y,z){
+  const bx=3.3,by=24.2,bz=5.6,ax=1.3-bx,ay=33.6-by,L2=ax*ax+ay*ay,t=((x-bx)*ax+(y-by)*ay)/L2;
+  if(t<0||t>1)return 0;
+  const rr=2.7*(1-t)+.2,dxy=Math.abs((x-bx)*ay-(y-by)*ax)/Math.sqrt(L2),dz=(z-bz)/.42;
+  if(dxy*dxy+dz*dz>rr*rr)return 0;
+  if(t>.66)return DK;if(z>bz+.3&&dxy<rr*.6&&t<.62)return CR;return OR;
+}
+function foxBody(x,y,z){
+  if(ell(x,y,z,7.5,19.9,11.9,.95,.7,.65))return NO;
+  if(ell(x,y,z,7.5,18.6,10.2,2.6,1.85,1.95)){
+    if(z>11&&Math.abs(y-17.75)<.33&&Math.abs(x-7.5)<1.2)return EY;
+    if(z>10.6&&Math.abs(Math.abs(x-7.5)-1.3)<.3&&Math.abs(y-18.1)<.35)return EY;
+    return CR;
+  }
+  if(rbox(x,y,z,5.4,13.7,8.95,.65,.65,.3,.15))return GD;
+  if(ell(x,y,z,11.6,9.1,10.55,.4,.4,.3))return GD;
+  if(rbox(x,y,z,11.6,8.6,9.5,2.3,1.9,1.05,.45))return(y>9.5&&z>9.9)?ST:SA;
+  if(capD(x,y,z,4.2,14.6,8.5,11.6,9.8,9)<.45)return ST;
+  if(rbox(x,y,z,9.1,12.4,9,1.1,2.6,.45,.2))return y<10.3?((Math.floor(x*3)&1)?TD:TL):TL;
+  if(y>14.5&&y<16.7&&ell(x,y,z,7.5,15.6,5.9,4.7,1.2,3.8))return TL;
+  const e=ear(x,y,z)||ear(15-x,y,z);if(e)return e;
+  if(ell(x,y,z,7.2,26.6,5.6,1.3,1.9,1.2)||ell(x,y,z,8.8,26.2,5.6,1,1.5,1))return OR;
+  if(ell(x,y,z,1.4,18.5,6.8,1.9,1.4,2)||ell(x,y,z,13.6,18.5,6.8,1.9,1.4,2))return y<18.3?CR:OR;
+  if(ell(x,y,z,7.5,21.2,6.3,6.6,4.9,4.7)){
+    const front=z>8.2;
+    for(const ex of[4.6,10.4])if(front&&sq((x-ex)/1.3)+sq((y-21.5)/1.75)<=1)return Math.hypot(x-(ex+.45),y-22.3)<.5?WH:EY;
+    if(front&&Math.abs(y-24.7)<.3&&(Math.abs(x-4.6)<1.3||Math.abs(x-10.4)<1.3))return DK;
+    if(z>7.6&&(Math.hypot(x-3.3,y-19.4)<.75||Math.hypot(x-11.7,y-19.4)<.75))return BL;
+    if(y<20.3&&z>7)return CR;
+    if(y>24.6)return LO;
+    return OR;
+  }
+  if(ell(x,y,z,7.5,11.6,5.6,4.5,4.2,3.2))return(z>7.3&&Math.abs(x-6.9)<2.6&&y<14)?CR:OR;
+  return 0;
+}
+function foxLeg(x,y,z){
+  if(rbox(x,y,z,5,1.4,6.3,2,1.4,3,.7))return BT;
+  if(y>2.6&&y<4.3&&sq((x-5)/2.15)+sq((z-5.8)/2.15)<=1)return(z>7.6&&Math.abs(x-5.9)<.45&&Math.abs(y-3.45)<.45)?GD:CF;
+  if(capD(x,y,z,5,4,5.6,5,9,5.6)<1.45)return OR;
+  return 0;
+}
+function foxArm(x,y,z){
+  if(ell(x,y,z,1.5,9.3,5.9,1.45,1.5,1.45))return DK;
+  if(capD(x,y,z,2.7,14.2,5.6,1.7,10.2,5.9)<1.25)return OR;
+  return 0;
+}
+function foxTail(x,y,z){
+  let best=1e9,bt=0;
+  for(let k=0;k<=24;k++){
+    const t=k/24,a=(1-t)*(1-t),b=2*(1-t)*t,c=t*t;
+    const px=a*11.8+b*17.5+c*15.8,py=a*8.5+b*9+c*18.5,pz=a*2.6+b*.6+c*.8;
+    const r=1.4+2.6*Math.sin(Math.PI*Math.min(1,t*1.15));
+    const d=Math.hypot(x-px,y-py,z-pz)-r;if(d<best){best=d;bt=t}
+  }
+  return best<=0?(bt>.74?CR:OR):0;
+}
+let foxVox=0,foxFaces=0;
+const fcol=(m,x,y,z,c)=>{const f=1+jit(x,y,z)*.06;c[0]=FP[m*3]*f;c[1]=FP[m*3+1]*f;c[2]=FP[m*3+2]*f};
+function foxPart(fn,box,pivot){
+  const X=Math.ceil((box[1]-box[0])*FK),Y=Math.ceil((box[3]-box[2])*FK),Z=Math.ceil((box[5]-box[4])*FK);
+  const g=new Uint8Array(X*Y*Z);
+  for(let z=0;z<Z;z++)for(let x=0;x<X;x++)for(let y=0;y<Y;y++){
+    const m=fn(box[0]+(x+.5)/FK,box[2]+(y+.5)/FK,box[4]+(z+.5)/FK);if(m){g[(z*X+x)*Y+y]=m;foxVox++}
+  }
+  const r=meshRegion(g,X,Y,Z,0,X,0,Z,Y-1,fcol,false);foxFaces+=r.faces;
+  const mesh=new THREE.Mesh(r.geo,voxMat);mesh.scale.setScalar(FU/FK);
+  mesh.position.set((box[0]-pivot[0])*FU,(box[2]-pivot[1])*FU,(box[4]-pivot[2])*FU);
+  mesh.castShadow=true;mesh.receiveShadow=true;
+  const pv=new THREE.Group();pv.position.set((pivot[0]-7.5)*FU,pivot[1]*FU,(pivot[2]-5.6)*FU);pv.add(mesh);return pv;
+}
+const fox=new THREE.Group(),foxRig=new THREE.Group();fox.add(foxRig);
+const fBody=foxPart(foxBody,[-.6,15.6,7.2,34.5,.5,13],[7.5,0,5.6]);
+const fLegL=foxPart(foxLeg,[2.5,7.5,0,10,3,9.8],[5,9,5.6]);
+const fLegR=foxPart((x,y,z)=>foxLeg(15-x,y,z),[7.5,12.5,0,10,3,9.8],[10,9,5.6]);
+const fArmL=foxPart(foxArm,[-.5,4.3,7.5,15.6,3.8,7.7],[2.7,14.2,5.6]);
+const fArmR=foxPart((x,y,z)=>foxArm(15-x,y,z),[10.7,15.5,7.5,15.6,3.8,7.7],[12.3,14.2,5.6]);
+const fTail=foxPart(foxTail,[9.5,20.5,5.5,21.5,-3.5,5.5],[11.8,8.8,2.8]);
+foxRig.add(fBody,fLegL,fLegR,fArmL,fArmR,fTail);scene.add(fox);
+
+/* ================= the fox walks ================= */
+const P={x:0,y:20,z:0,vy:0,yaw:0,ground:false,phase:0,wet:false};
+function solidAt(xm,ym,zm){
+  const x=Math.floor(xm*S)-ox,y=Math.floor(ym*S),z=Math.floor(zm*S)-oz;
+  if(y<0)return 1;if(y>=NY)return 0;if(x<0||z<0||x>=NX||z>=NZ)return 1;
+  return mat[idx(x,y,z)];
+}
+function waterAt(xm,ym,zm){
+  const x=Math.floor(xm*S)-ox,y=Math.floor(ym*S),z=Math.floor(zm*S)-oz;
+  if(y<0||y>=NY||x<0||z<0||x>=NX||z>=NZ)return 0;return water[idx(x,y,z)];
+}
+const FR=.3,FH=[.05,.55,1.05,1.35];
+function hits(x,y,z){for(const h of FH)for(const[ax,az]of[[-FR,-FR],[FR,-FR],[-FR,FR],[FR,FR]])if(solidAt(x+ax,y+h,z+az))return true;return false}
+function tryAxis(dx,dz){
+  const nx=P.x+dx,nzz=P.z+dz;
+  if(!hits(nx,P.y,nzz)){P.x=nx;P.z=nzz;return}
+  if(P.ground||P.wet){const up=(Math.floor((P.y+.05)*S)+1)/S;if(up-P.y<=.56&&!hits(nx,up+.001,nzz)){P.x=nx;P.z=nzz;P.y=up+.001}}
+}
+const keys=new Set();let joyX=0,joyY=0,jumpReq=false;
+addEventListener('keydown',e=>{keys.add(e.key.toLowerCase());if(e.key===' ')jumpReq=true});
+addEventListener('keyup',e=>keys.delete(e.key.toLowerCase()));
+function updateFox(dt){
+  let fx=-joyY,rx=joyX;
+  if(keys.has('w')||keys.has('arrowup'))fx=1;if(keys.has('s')||keys.has('arrowdown'))fx=-1;
+  if(keys.has('a')||keys.has('arrowleft'))rx=-1;if(keys.has('d')||keys.has('arrowright'))rx=1;
+  const mag=Math.min(1,Math.hypot(fx,rx));
+  P.wet=waterAt(P.x,P.y+.8,P.z)>.4;
+  const spd=4.2*(P.wet?.55:1)*mag,s=Math.sin(theta),c=Math.cos(theta);
+  let vx=0,vz=0;
+  if(mag>.05){const n=Math.hypot(fx,rx);vx=((-s)*fx+c*rx)/n*spd;vz=((-c)*fx+(-s)*rx)/n*spd;
+    const ty=Math.atan2(vx,vz);let d=ty-P.yaw;d=Math.atan2(Math.sin(d),Math.cos(d));P.yaw+=d*Math.min(1,dt*10)}
+  if(hits(P.x,P.y,P.z))P.y=(Math.floor((P.y+.05)*S)+1)/S+.001;   // buried by building: climb out
+  tryAxis(vx*dt,0);tryAxis(0,vz*dt);
+  if(jumpReq&&(P.ground||P.wet)){P.vy=P.wet?4:7;}jumpReq=false;
+  P.vy-=22*dt;if(P.wet){P.vy+=30*dt;P.vy=Math.min(P.vy,2);P.vy*=.96}
+  const ny=P.y+P.vy*dt;
+  if(P.vy<=0&&hits(P.x,ny,P.z)){P.y=(Math.floor((ny+.05)*S)+1)/S+.001;P.vy=0}
+  else if(P.vy>0&&hits(P.x,ny,P.z)){P.vy=0}
+  else P.y=ny;
+  P.ground=hits(P.x,P.y-.06,P.z);
+  /* walk cycle */
+  const moving=spd>.2;P.phase+=dt*(moving?spd*2.4:0);
+  const sw=moving?Math.sin(P.phase)*.7*Math.min(1,spd/3):0;
+  fLegL.rotation.x=sw;fLegR.rotation.x=-sw;fArmL.rotation.x=-sw*.8;fArmR.rotation.x=sw*.8;
+  fTail.rotation.y=Math.sin(performance.now()*.003+P.phase*.5)*.25;
+  foxRig.position.y=moving?Math.abs(Math.sin(P.phase))*.05:Math.sin(performance.now()*.002)*.01;
+  fox.position.set(P.x,P.y,P.z);fox.rotation.y=P.yaw;
+}
+
+/* ================= camera, touch, tools ================= */
+const portrait=()=>innerWidth<innerHeight;
+let theta=0,phi=.38,R=8,goalR=8,lastTouch=-1e9;
+const tgt=new THREE.Vector3(),ptrs=new Map();
+let pmode=null,pStart=[0,0],pCur=[0,0],holdT=null,repT=null,pinch=0,joyId=null;
+const hint=document.getElementById('hint'),knob=document.getElementById('knob');
+function stopTool(){clearTimeout(holdT);clearInterval(repT);holdT=repT=null}
+function inJoy(x,y){return x<Math.min(220,innerWidth*.5)&&y>innerHeight-230}
+function setJoy(cx,cy){
+  const bx=26+60,by=innerHeight-30-60;let dx=cx-bx,dy=cy-by;const l=Math.hypot(dx,dy),m=48;
+  if(l>m){dx*=m/l;dy*=m/l}joyX=dx/m;joyY=dy/m;knob.style.transform=`translate(${dx}px,${dy}px)`;
+}
+cv.addEventListener('pointerdown',e=>{
+  cv.setPointerCapture(e.pointerId);lastTouch=performance.now();hint.style.opacity=0;
+  if(joyId===null&&inJoy(e.clientX,e.clientY)){joyId=e.pointerId;setJoy(e.clientX,e.clientY);return}
+  ptrs.set(e.pointerId,[e.clientX,e.clientY]);
+  if(ptrs.size===1){pmode='pending';pStart=[e.clientX,e.clientY];pCur=[e.clientX,e.clientY];
+    holdT=setTimeout(()=>{if(pmode==='pending'){pmode='tool';useTool(pCur[0],pCur[1]);repT=setInterval(()=>useTool(pCur[0],pCur[1]),120)}},220)}
+  else{stopTool();pmode='pinch';pinch=0}
+});
+cv.addEventListener('pointermove',e=>{
+  if(e.pointerId===joyId){setJoy(e.clientX,e.clientY);return}
+  if(!ptrs.has(e.pointerId))return;
+  const p=ptrs.get(e.pointerId),dx=e.clientX-p[0],dy=e.clientY-p[1];
+  ptrs.set(e.pointerId,[e.clientX,e.clientY]);lastTouch=performance.now();
+  if(ptrs.size===1){
+    pCur=[e.clientX,e.clientY];
+    if(pmode==='pending'&&Math.hypot(pCur[0]-pStart[0],pCur[1]-pStart[1])>8){pmode='rotate';stopTool()}
+    if(pmode==='rotate'){theta-=dx*.006;phi=Math.min(1.35,Math.max(-.2,phi+dy*.004))}
+  }else if(ptrs.size===2){const[a,b]=[...ptrs.values()],dist=Math.hypot(a[0]-b[0],a[1]-b[1]);
+    if(pinch)goalR=Math.min(40,Math.max(2.5,goalR*pinch/dist));pinch=dist}
+});
+function up(e){
+  if(e.pointerId===joyId){joyId=null;joyX=joyY=0;knob.style.transform='';return}
+  if(!ptrs.has(e.pointerId))return;
+  if(pmode==='pending'&&ptrs.size===1)useTool(pCur[0],pCur[1]);
+  ptrs.delete(e.pointerId);stopTool();if(!ptrs.size)pmode=null;pinch=0;
+}
+cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+cv.addEventListener('wheel',e=>{e.preventDefault();goalR=Math.min(40,Math.max(2.5,goalR*(1+e.deltaY*.001)))},{passive:false});
+document.getElementById('jump').addEventListener('pointerdown',e=>{e.preventDefault();jumpReq=true});
+
+const rc=new THREE.Raycaster(),ndc=new THREE.Vector2();
+function pick(px,py){
+  ndc.set(px/innerWidth*2-1,-(py/innerHeight)*2+1);rc.setFromCamera(ndc,camera);
+  const O=rc.ray.origin,Dd=rc.ray.direction;
+  const o=[O.x*S-ox,O.y*S,O.z*S-oz],d=[Dd.x,Dd.y,Dd.z],mx=[NX,NY,NZ];
+  let t0=0,t1=1e9,ea=-1;
+  for(let a=0;a<3;a++){
+    if(Math.abs(d[a])<1e-9){if(o[a]<0||o[a]>mx[a])return null;continue}
+    let ta=-o[a]/d[a],tb=(mx[a]-o[a])/d[a];if(ta>tb){const t=ta;ta=tb;tb=t}
+    if(ta>t0){t0=ta;ea=a}if(tb<t1)t1=tb;if(t0>t1)return null;
+  }
+  const p=[0,1,2].map(a=>o[a]+d[a]*(t0+1e-4));
+  const v=[0,1,2].map(a=>Math.min(mx[a]-1,Math.max(0,Math.floor(p[a]))));
+  const st=d.map(x=>x>0?1:-1),tD=d.map(x=>Math.abs(1/x)),tM=[0,1,2].map(a=>(d[a]>0?v[a]+1-p[a]:p[a]-v[a])*tD[a]);
+  let na=ea,ns=ea>=0?-st[ea]:0;
+  for(let k=0;k<2000;k++){
+    if(v[0]<0||v[1]<0||v[2]<0||v[0]>=NX||v[1]>=NY||v[2]>=NZ)return null;
+    if(mat[idx(v[0],v[1],v[2])]){const nn=[0,0,0];if(na>=0)nn[na]=ns;return{x:v[0],y:v[1],z:v[2],n:nn}}
+    const a=tM[0]<tM[1]?(tM[0]<tM[2]?0:2):(tM[1]<tM[2]?1:2);
+    v[a]+=st[a];tM[a]+=tD[a];na=a;ns=-st[a];
+  }
+  return null;
+}
+let tool='dig',lastHit=null;
+const toastEl=document.getElementById('toast');let toastT=null;
+function toast(msg){toastEl.textContent=msg;toastEl.style.display='block';clearTimeout(toastT);toastT=setTimeout(()=>toastEl.style.display='none',1600)}
+function useTool(px,py){
+  const h=pick(px,py);if(!h)return;
+  const hx=(h.x+ox+.5)/S,hy=(h.y+.5)/S,hz=(h.z+oz+.5)/S;
+  if(Math.hypot(hx-P.x,hy-P.y-.8,hz-P.z)>9){toast('Too far. Walk closer.');return}
+  const Rr=.95*S,Ri=Math.ceil(Rr);
+  if(tool==='dig'){
+    lastHit=[hx,hy,hz];
+    for(let dz=-Ri;dz<=Ri;dz++)for(let dy=-Ri;dy<=Ri;dy++)for(let dx=-Ri;dx<=Ri;dx++){
+      if(dx*dx+dy*dy+dz*dz>Rr*Rr)continue;
+      const x=h.x+dx,y=h.y+dy,z=h.z+dz;if(x<0||z<0||y<1||x>=NX||z>=NZ||y>=NY)continue;
+      const i=idx(x,y,z),m=mat[i];if(!m||m===6)continue;
+      clearSolid(i);if(m<8)bag[m===1?2:m]++;
+    }
+    return;
+  }
+  const cx=h.x+.5+h.n[0]*Rr,cy=h.y+.5+h.n[1]*Rr,cz=h.z+.5+h.n[2]*Rr;
+  let placed=0,empty=false;
+  for(let z=Math.floor(cz-Rr);z<=Math.floor(cz+Rr);z++)for(let y=Math.floor(cy-Rr);y<=Math.floor(cy+Rr);y++)for(let x=Math.floor(cx-Rr);x<=Math.floor(cx+Rr);x++){
+    if(sq(x+.5-cx)+sq(y+.5-cy)+sq(z+.5-cz)>Rr*Rr)continue;
+    if(x<0||z<0||y<1||x>=NX||z>=NZ||y>=NY)continue;
+    const i=idx(x,y,z);if(mat[i])continue;
+    if(tool==='water'){water[i]=1;wake(i);continue}
+    let best=0;for(const m of[2,3,4,5,7])if(bag[m]>=1&&(!best||bag[m]>bag[best]))best=m;
+    if(!best){empty=true;break}
+    if(placeSolid(i,best)){bag[best]--;placed++}
+  }
+  if(tool==='build'&&empty&&!placed)toast('Bag is empty. Dig first.');
+}
+function placeCam(){
+  tgt.set(P.x,P.y+1.05,P.z);
+  const dx=Math.cos(phi)*Math.sin(theta),dy=Math.sin(phi),dz=Math.cos(phi)*Math.cos(theta);
+  let r=R;
+  for(let t=.4;t<R;t+=.2)if(solidAt(tgt.x+dx*t,tgt.y+dy*t,tgt.z+dz*t)){r=Math.max(.6,t-.3);break}
+  camera.position.set(tgt.x+dx*r,tgt.y+dy*r,tgt.z+dz*r);camera.lookAt(tgt);
+}
+function resize(){const w=innerWidth,h=innerHeight;renderer.setSize(w,h);camera.aspect=w/h;camera.fov=w<h?65:50;camera.updateProjectionMatrix()}
+addEventListener('resize',resize);resize();
+
+/* ================= buttons ================= */
+const busy=document.getElementById('busy'),statsEl=document.getElementById('stats'),bagEl=document.getElementById('bag'),memEl=document.getElementById('mem');
+const toolBtns=[...document.querySelectorAll('.tool')],rainBtn=document.getElementById('rain');
+toolBtns.forEach(b=>b.addEventListener('click',()=>{tool=b.dataset.t;toolBtns.forEach(o=>o.setAttribute('aria-pressed',o===b?'true':'false'))}));
+rainBtn.addEventListener('click',()=>{raining=!raining;rainBtn.setAttribute('aria-pressed',raining?'true':'false');rainLines.visible=raining;drawSky(raining)});
+const RN=400,rPos=new Float32Array(RN*6);
+for(let k=0;k<RN;k++){const x=(Math.random()-.5)*40,y=Math.random()*24,z=(Math.random()-.5)*40;rPos.set([x,y,z,x-.1,y+.7,z],k*6)}
+const rGeo=new THREE.BufferGeometry();rGeo.setAttribute('position',new THREE.BufferAttribute(rPos,3));
+const rainLines=new THREE.LineSegments(rGeo,new THREE.LineBasicMaterial({color:0xdfe7ef,transparent:true,opacity:.55}));
+rainLines.visible=false;rainLines.frustumCulled=false;scene.add(rainLines);
+const fmt=v=>v>=1e6?(v/1e6).toFixed(1)+'M':v>=1e3?Math.round(v/1e3)+'K':String(Math.round(v));
+function bagText(){
+  const parts=[];for(const m of[2,3,4,5,7])if(bag[m]>=1)parts.push((bag[m]/8).toFixed(1)+' m³ '+NAMES[m]);
+  return parts.length?'Bag: '+parts.join(' · '):'Bag: empty, dig to fill it';
+}
+
+/* ================= start ================= */
+let ready=false;
+busy.textContent='Building the land around the fox…';busy.style.display='block';
+requestAnimationFrame(()=>setTimeout(()=>{
+  const zs=SEGL*.35,xs=cxAt(0,zs)+5;P.x=xs;P.z=zs;
+  loadWindow(Math.floor(xs/TILE),Math.floor(zs/TILE));
+  const c=(Math.floor(zs*S)-oz)*NX+(Math.floor(xs*S)-ox);P.y=(colTop[c]+1)/S+.01;
+  theta=P.yaw+Math.PI;placeCam();
+  const fx=(Math.floor(xs*S)-ox)/CS|0,fz=(Math.floor(zs*S)-oz)/CS|0;
+  for(let cz=0;cz<NCX;cz++)for(let cx=0;cx<NCX;cx++)if(Math.max(Math.abs(cx-fx),Math.abs(cz-fz))<=4){remesh(cz*NCX+cx);dirty.delete(cz*NCX+cx)}
+  rebuildWater();busy.style.display='none';ready=true;
+},30));
+
+let last=performance.now(),simAcc=0,wT=0,fr=0,fpsT=0,fps=0;
+function frame(now){
+  const raw=(now-last)/1000,dt=Math.min(.05,raw);last=now;
+  if(ready){
+    updateFox(dt);
+    const ptx=Math.floor(P.x/TILE),ptz=Math.floor(P.z/TILE);
+    if(ptx!==wtx+1||ptz!==wtz+1)shiftWindow(ptx-(wtx+1),ptz-(wtz+1));
+    simAcc+=Math.min(.1,raw);const step=1/(30*S),t0=performance.now();
+    while(simAcc>=step){tick();simAcc-=step;if(performance.now()-t0>8){simAcc=0;break}}
+    wT+=dt;if(wT>.1){wT=0;rebuildWater()}
+    const t1=performance.now(),fcx=(Math.floor(P.x*S)-ox)/CS|0,fcz=(Math.floor(P.z*S)-oz)/CS|0;
+    while(dirty.size&&performance.now()-t1<7){
+      let best=-1,bd=1e9;for(const ci of dirty){const d=Math.max(Math.abs(ci%NCX-fcx),Math.abs(((ci/NCX)|0)-fcz));if(d<bd){bd=d;best=ci}}
+      dirty.delete(best);remesh(best);
+    }
+    R+=(goalR-R)*(1-Math.exp(-dt*5));
+    placeCam();
+    sun.position.set(P.x+SUND.x*80,P.y+SUND.y*80,P.z+SUND.z*80);sun.target.position.set(P.x,P.y,P.z);
+    if(raining){for(let k=0;k<RN;k++){const b=k*6;let y=rPos[b+1]-dt*24;if(y<0)y+=24;rPos[b+1]=y;rPos[b+4]=y+.7}
+      rGeo.attributes.position.needsUpdate=true;rainLines.position.set(P.x,P.y-4,P.z)}
+  }
+  renderer.render(scene,camera);
+  fr++;fpsT+=dt;
+  if(fpsT>=1&&ready){fps=Math.round(fr/fpsT);fr=0;fpsT=0;
+    let tf=waterFaces;for(const f of chunkFaces.values())tf+=f;
+    statsEl.textContent='1/8 blocks · 144×144 m loaded · '+fmt(tf*2)+' triangles · '+fps+' fps';
+    memEl.textContent=memory.size?'Remembered places: '+memory.size+' tile'+(memory.size>1?'s':'')+' · '+Math.round(memBytes/1024)+' KB':'Remembered places: none yet';
+    bagEl.textContent=bagText();
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+window.__cw={P,get memory(){return memory},get memBytes(){return memBytes},get act(){return act.length},get tick(){return tickN},foxVox:()=>foxVox,foxFaces:()=>foxFaces,get wt(){return[wtx,wtz]},joy:(x,y)=>{joyX=x;joyY=y},get lastHit(){return lastHit},colTopAt:(xm,zm)=>{const x=Math.floor(xm*S)-ox,z=Math.floor(zm*S)-oz;return(x<0||z<0||x>=NX||z>=NZ)?null:colTop[z*NX+x]},setTheta:v=>{theta=v}};
+}
+</script>
+</body>
+</html>
