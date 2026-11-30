@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Creek Sandbox</title>
+<link href="https://fonts.googleapis.com/css2?family=Silkscreen&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a hands-on toy, calm and earthy
+   IDEA: a block of creek valley cut out like a stream table in a science lab
+   PICTURE: the whole screen is the live voxel creek; controls are small pills
+   COLOUR and TYPE: sky blue, grass, dirt, creek water; Silkscreen pixel title, system sans for controls
+   LAYOUT: full-bleed scene, title + numbers + block size top-left, tools bottom-centre */
+html,body{margin:0;height:100%;overflow:hidden;background:#9cc6ea}
+canvas{display:block;touch-action:none}
+.hud{position:fixed;left:16px;top:14px;right:16px;color:#fff;pointer-events:none;text-shadow:0 1px 8px rgba(0,0,0,.5)}
+h1{font:400 22px/1.1 Silkscreen,monospace;margin:0}
+.line{font:13px/1.4 system-ui,sans-serif;margin:4px 0 0;font-variant-numeric:tabular-nums}
+#hint{font:14px/1.4 system-ui,sans-serif;margin:8px 0 0;opacity:.9;transition:opacity 1.2s}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.seg{display:inline-flex;pointer-events:auto;background:rgba(15,18,35,.45);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.28);border-radius:999px;padding:3px}
+.seg button{border:0;background:none;min-height:38px;padding:0 13px}
+.seg button[aria-pressed=true],.bar button[aria-pressed=true]{background:#fff;color:#1b2433;text-shadow:none}
+.hud button{pointer-events:auto}
+.bar{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:flex;gap:8px}
+button{font:600 15px/1 system-ui,sans-serif;color:#fff;background:rgba(15,18,35,.45);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.28);border-radius:999px;min-height:44px;padding:0 15px;white-space:nowrap;cursor:pointer}
+button:focus-visible{outline:2px solid #fff;outline-offset:2px}
+#busy,#toast{position:fixed;left:50%;transform:translateX(-50%);font:600 15px system-ui,sans-serif;color:#fff;background:rgba(15,18,35,.65);padding:12px 18px;border-radius:999px;display:none;pointer-events:none;white-space:nowrap}
+#busy{top:50%}#toast{bottom:80px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="hud">
+  <h1>Creek Sandbox</h1>
+  <p class="line" id="stats">Building…</p>
+  <p class="line" id="bag">Bag: empty</p>
+  <p class="line" id="ero">Creek has moved 0 m³</p>
+  <div class="row">
+    <div class="seg" role="group" aria-label="Block size"><button data-s="1" aria-pressed="false">Big</button><button data-s="1.5874010519681994" aria-pressed="true">1/4</button><button data-s="2" aria-pressed="false">1/8</button></div>
+    <button id="newc">New creek</button>
+    <button id="foxb">Fox</button>
+  </div>
+  <p id="hint">Hold to use a tool · drag to turn · pinch to zoom</p>
+</div>
+<div id="busy">Building…</div>
+<div id="toast"></div>
+<div class="bar">
+  <button class="tool" data-t="dig" aria-pressed="true">Dig</button>
+  <button class="tool" data-t="build" aria-pressed="false">Build</button>
+  <button class="tool" data-t="water" aria-pressed="false">Water</button>
+  <button id="rain" aria-pressed="false">Rain</button>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+{
+const W=48,HW=W/2,YW=26,CS=16;
+const cv=document.getElementById('c');
+const renderer=new THREE.WebGLRenderer({canvas:cv,antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio||1,2));
+renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+const scene=new THREE.Scene();
+scene.fog=new THREE.Fog(0xc9e4f6,130,340);
+const camera=new THREE.PerspectiveCamera(50,1,.1,700);
+const hemi=new THREE.HemisphereLight(0xcfe6ff,0x6b5a45,.62);scene.add(hemi);
+const sun=new THREE.DirectionalLight(0xfff2dd,1.1);
+sun.position.set(44,72,28);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);
+sun.shadow.bias=-0.0005;sun.shadow.normalBias=.02;
+Object.assign(sun.shadow.camera,{left:-38,right:38,top:38,bottom:-38,near:1,far:220});
+scene.add(sun,sun.target);
+
+/* ---------- sky ---------- */
+const sky=document.createElement('canvas');sky.width=4;sky.height=256;
+const sx=sky.getContext('2d'),skyTex=new THREE.CanvasTexture(sky);scene.background=skyTex;
+function drawSky(rain){
+  const top=rain?'#5b6878':'#3d7fdc',hor=rain?'#aab5c0':'#c9e4f6';
+  const g=sx.createLinearGradient(0,0,0,256);g.addColorStop(0,top);g.addColorStop(.62,hor);g.addColorStop(1,hor);
+  sx.fillStyle=g;sx.fillRect(0,0,4,256);skyTex.needsUpdate=true;
+  scene.fog.color.set(hor);sun.intensity=rain?.55:1.1;hemi.intensity=rain?.75:.62;
+}
+drawSky(false);
+
+/* ---------- noise ---------- */
+function mulberry(a){return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function noise2(r){
+  const g=new Float32Array(65536);for(let i=0;i<65536;i++)g[i]=r();
+  const v=(a,b)=>g[((a&255)<<8)|(b&255)];
+  return(x,y)=>{const xi=Math.floor(x),yi=Math.floor(y),xf=x-xi,yf=y-yi,u=xf*xf*(3-2*xf),w=yf*yf*(3-2*yf);
+    const a=v(xi,yi)+(v(xi+1,yi)-v(xi,yi))*u,b=v(xi,yi+1)+(v(xi+1,yi+1)-v(xi,yi+1))*u;return a+(b-a)*w}
+}
+function fbm(n,x,y,o){let s=0,a=.5,f=1,t=0;for(let i=0;i<o;i++){s+=a*n(x*f,y*f);t+=a;a*=.5;f*=2}return s/t}
+function hexes(list){const a=new Float32Array(list.length*3);list.forEach((h,i)=>{a[i*3]=(h>>16&255)/255;a[i*3+1]=(h>>8&255)/255;a[i*3+2]=(h&255)/255});return a}
+const jit=(x,y,z)=>{let h=Math.imul(x*73856093^y*19349663^z*83492791,0x9E3779B1);h^=h>>>15;return((h>>>0)%1000)/1000-.5};
+
+/* ---------- mesher: draws only faces that touch air, with corner shading ---------- */
+const AX=[0,0,1,1,2,2],SG=[-1,1,-1,1,-1,1],UA=[1,2,0],VA=[2,0,1],CP=[0,0,1,0,1,1,0,1],CN=[0,0,0,1,1,1,1,0],AOF=[.55,.72,.87,1];
+function meshRegion(g,GX,GY,GZ,x0,x1,z0,z1,yMax,colorFn){
+  let cap=4096,rec=new Uint32Array(cap),rd=new Uint8Array(cap),nf=0;
+  const add=(i,d)=>{if(nf===cap){cap*=2;const a=new Uint32Array(cap);a.set(rec);rec=a;const b=new Uint8Array(cap);b.set(rd);rd=b}rec[nf]=i;rd[nf++]=d};
+  const SZ=GX*GY,yT=Math.min(yMax,GY-1);
+  for(let z=z0;z<z1;z++)for(let x=x0;x<x1;x++){
+    const base=(z*GX+x)*GY;
+    for(let y=0;y<=yT;y++){
+      const i=base+y;if(!g[i])continue;
+      if(x===0||!g[i-GY])add(i,0);
+      if(x===GX-1||!g[i+GY])add(i,1);
+      if(y>0&&!g[i-1])add(i,2);
+      if(y===GY-1||!g[i+1])add(i,3);
+      if(z===0||!g[i-SZ])add(i,4);
+      if(z===GZ-1||!g[i+SZ])add(i,5);
+    }
+  }
+  if(!nf)return null;
+  const pos=new Int16Array(nf*12),nor=new Int8Array(nf*12),col=new Uint8Array(nf*12),idx=new Uint32Array(nf*6);
+  const sol=(x,y,z)=>(x<0||x>=GX||z<0||z>=GZ||y<0||y>=GY)?0:(g[(z*GX+x)*GY+y]?1:0);
+  const q=[0,0,0],w=[0,0,0],c=[0,0,0],ao=[0,0,0,0];
+  for(let f=0;f<nf;f++){
+    const i=rec[f],d=rd[f],ci=(i/GY)|0,y=i-ci*GY,z=(ci/GX)|0,x=ci-z*GX;
+    const a=AX[d],s=SG[d],u=UA[a],v=VA[a],cs=s>0?CP:CN;
+    colorFn(g[i],x,y,z,c);
+    for(let k=0;k<4;k++){
+      const cu=cs[k*2],cvv=cs[k*2+1],du=cu?1:-1,dv=cvv?1:-1;
+      q[0]=x;q[1]=y;q[2]=z;q[a]+=s;
+      q[u]+=du;const s1=sol(q[0],q[1],q[2]);
+      q[v]+=dv;const cc=sol(q[0],q[1],q[2]);
+      q[u]-=du;const s2=sol(q[0],q[1],q[2]);
+      const o=(s1&&s2)?0:3-(s1+s2+cc);ao[k]=o;
+      w[0]=x;w[1]=y;w[2]=z;w[a]+=s>0?1:0;w[u]+=cu;w[v]+=cvv;
+      const vb=f*12+k*3;pos[vb]=w[0];pos[vb+1]=w[1];pos[vb+2]=w[2];nor[vb+a]=127*s;
+      const m=AOF[o]*255;col[vb]=Math.min(255,c[0]*m);col[vb+1]=Math.min(255,c[1]*m);col[vb+2]=Math.min(255,c[2]*m);
+    }
+    const b=f*4,ib=f*6;
+    if(ao[0]+ao[2]<ao[1]+ao[3]){idx[ib]=b+1;idx[ib+1]=b+2;idx[ib+2]=b+3;idx[ib+3]=b+1;idx[ib+4]=b+3;idx[ib+5]=b}
+    else{idx[ib]=b;idx[ib+1]=b+1;idx[ib+2]=b+2;idx[ib+3]=b;idx[ib+4]=b+2;idx[ib+5]=b+3}
+  }
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.BufferAttribute(pos,3));
+  geo.setAttribute('normal',new THREE.BufferAttribute(nor,3,true));
+  geo.setAttribute('color',new THREE.BufferAttribute(col,3,true));
+  geo.setIndex(new THREE.BufferAttribute(idx,1));
+  geo.computeBoundingSphere();
+  return{geo,faces:nf};
+}
+
+/* ---------- materials of the ground ----------
+   1 grass, 2 dirt, 3 sand, 4 gravel, 5 stone, 6 bedrock */
+const TP=hexes([0,0x6aa84f,0x7a5638,0xd9c48c,0x9a9188,0x77736e,0x3b3735]);
+const GA=hexes([0x5a9443]),GB=hexes([0x86b552]);
+const ER=[0,.55,.6,1,.4,.04,0];       // how easily water wears each one away
+const LOOSE=[0,0,0,1,1,0,0];           // sand + gravel pour and slide
+const NAMES=['','dirt','dirt','sand','gravel','stone',''];
+const voxMat=new THREE.MeshStandardMaterial({roughness:.95,metalness:0,vertexColors:true});
+const waterMat=new THREE.MeshStandardMaterial({vertexColors:true,transparent:true,opacity:.8,roughness:.12,metalness:.1,depthWrite:false});
+
+/* ---------- world state ---------- */
+let S=1.5874010519681994,seed=11,NX,NY,NZ,NCX,mat,water,sed,acc,wflag,fflag,colTop,tint;
+let eroded=0,settled=0,act=[],fq=[],chunks=[],chunkFaces=[],dirty=new Set(),springCells=[],solidCount=0,tickN=0,raining=false;
+const bag=new Float64Array(7);
+const terrain=new THREE.Group();terrain.add(new THREE.Object3D());scene.add(terrain);
+const idx=(x,y,z)=>(z*NX+x)*NY+y;
+const D4=[[1,0],[-1,0],[0,1],[0,-1]];
+function wake(i){if(!wflag[i]){wflag[i]=1;act.push(i)}}
+function qFall(i){if(!fflag[i]){fflag[i]=1;fq.push(i)}}
+function markDirty(x,z){
+  const cx=(x/CS)|0,cz=(z/CS)|0,ci=cz*NCX+cx;dirty.add(ci);
+  if(x%CS===0&&cx>0)dirty.add(ci-1);if(x%CS===CS-1&&cx<NCX-1)dirty.add(ci+1);
+  if(z%CS===0&&cz>0)dirty.add(ci-NCX);if(z%CS===CS-1&&cz<NCX-1)dirty.add(ci+NCX);
+}
+function touchAround(i,x,y,z){
+  if(y<NY-1){const u=i+1;if(water[u]>0)wake(u);if(mat[u])qFall(u)}
+  if(y>0&&water[i-1]>0)wake(i-1);
+  for(const[dx,dz]of D4){const xx=x+dx,zz=z+dz;if(xx<0||zz<0||xx>=NX||zz>=NZ)continue;
+    const j=idx(xx,y,zz);if(water[j]>0)wake(j);if(mat[j])qFall(j);if(y<NY-1&&mat[j+1])qFall(j+1);}
+}
+function clearSolid(i){
+  const m=mat[i];if(!m)return 0;
+  mat[i]=0;acc[i]=0;solidCount--;
+  const col=(i/NY)|0,y=i-col*NY,z=(col/NX)|0,x=col-z*NX;
+  if(colTop[col]===y){let t=y-1;const b=col*NY;while(t>=0&&!mat[b+t])t--;colTop[col]=t}
+  markDirty(x,z);touchAround(i,x,y,z);return m;
+}
+function placeSolid(i,m){
+  if(mat[i])return false;
+  const col=(i/NY)|0,y=i-col*NY,z=(col/NX)|0,x=col-z*NX;
+  if(water[i]>0){if(y<NY-1){water[i+1]+=water[i];sed[i+1]+=sed[i];wake(i+1)}water[i]=0;sed[i]=0}
+  mat[i]=m;acc[i]=0;solidCount++;if(y>colTop[col])colTop[col]=y;
+  markDirty(x,z);qFall(i);return true;
+}
+function moveSolid(i,j){
+  const m=mat[i],wj=water[j],sj=sed[j];
+  water[j]=0;sed[j]=0;clearSolid(i);placeSolid(j,m);
+  if(wj>0){water[i]+=wj;sed[i]+=sj;wake(i)}
+}
+
+/* ---------- terrain generation ---------- */
+let cxAt=null,foxCell=[0,0];
+function buildWorld(){
+  for(const c of chunks)if(c){terrain.remove(c);c.geometry.dispose()}
+  NX=NZ=Math.round(W*S);NY=Math.round(YW*S);NCX=Math.ceil(NX/CS);
+  const N3=NX*NZ*NY;
+  mat=new Uint8Array(N3);water=new Float32Array(N3);sed=new Float32Array(N3);acc=new Float32Array(N3);
+  wflag=new Uint8Array(N3);fflag=new Uint8Array(N3);colTop=new Int16Array(NX*NZ);tint=new Float32Array(NX*NZ);
+  act=[];fq=[];chunks=new Array(NCX*NCX).fill(null);chunkFaces=new Array(NCX*NCX).fill(0);dirty=new Set();
+  bag.fill(0);solidCount=0;eroded=settled=0;springCells=[];
+  const n=noise2(mulberry(seed)),ph=mulberry(seed+9)()*6.28;
+  cxAt=zw=>HW+Math.sin(zw*.12+ph)*7+(fbm(n,zw*.05+40,3.3,3)-.5)*8;
+  for(let z=0;z<NZ;z++){
+    const zw=(z+.5)/S,cx=cxAt(zw);
+    for(let x=0;x<NX;x++){
+      const xw=(x+.5)/S,d=Math.abs(xw-cx),col=z*NX+x;
+      const base=19-zw*.18+(fbm(n,xw*.06,zw*.06,4)-.5)*7;
+      let h=base-3.2*Math.exp(-((d/5)**2))-2.6*Math.exp(-((d/1.7)**2))+Math.max(0,d-6)*.12;
+      h=Math.max(1.5,Math.min(YW-3,h));
+      const hv=Math.round(h*S),st=Math.round((h-2.6-fbm(n,xw*.1+5,zw*.1,2)*2)*S);
+      tint[col]=Math.min(1,Math.max(0,(fbm(n,xw*.08+90,zw*.08,3)-.3)*2));
+      const b=col*NY;
+      for(let y=0;y<=hv;y++){
+        const dv=hv-y;let m;
+        if(y===0)m=6;else if(y<=st)m=5;
+        else if(d<2.1)m=dv<S?3:dv<2*S?4:2;
+        else if(d<2.8)m=dv<S?3:2;
+        else m=dv===0?1:2;
+        mat[b+y]=m;
+      }
+      solidCount+=hv+1;colTop[col]=hv;
+    }
+  }
+  /* spring at the head of the creek */
+  const sz=Math.floor(1.4*S),sxc=Math.floor(cxAt(1.4)*S),top=colTop[sz*NX+sxc],r=1.3*S;
+  for(let z=0;z<=sz+Math.ceil(r);z++)for(let x=sxc-Math.ceil(r);x<=sxc+Math.ceil(r);x++)for(let y=top+1;y<=top+Math.ceil(2*r);y++){
+    if(x<0||x>=NX||y>=NY)continue;
+    if((x-sxc)**2+(z-sz)**2+(y-top-r)**2<=r*r){const i=idx(x,y,z);if(!mat[i])springCells.push(i)}
+  }
+  /* fox stands on the bank */
+  const zf=W*.58,xf=cxAt(zf)+5;foxCell=[Math.floor(xf*S),Math.floor(zf*S)];
+  for(let ci=0;ci<chunks.length;ci++)remesh(ci);
+  rebuildWater();
+}
+const tcol=(m,x,y,z,c)=>{
+  const k=m*3;let r=TP[k],g=TP[k+1],b=TP[k+2];
+  if(m===1){const t=tint[z*NX+x];r=GA[0]+(GB[0]-GA[0])*t;g=GA[1]+(GB[1]-GA[1])*t;b=GA[2]+(GB[2]-GA[2])*t}
+  const f=1+jit(x,y,z)*.16;c[0]=r*f;c[1]=g*f;c[2]=b*f;
+};
+function remesh(ci){
+  const cx=ci%NCX,cz=(ci/NCX)|0,x0=cx*CS,z0=cz*CS,x1=Math.min(NX,x0+CS),z1=Math.min(NZ,z0+CS);
+  let ym=0;for(let z=z0;z<z1;z++)for(let x=x0;x<x1;x++){const t=colTop[z*NX+x];if(t>ym)ym=t}
+  const r=meshRegion(mat,NX,NY,NZ,x0,x1,z0,z1,ym+1,tcol);
+  if(chunks[ci]){terrain.remove(chunks[ci]);chunks[ci].geometry.dispose();chunks[ci]=null}
+  chunkFaces[ci]=0;
+  if(r){const m=new THREE.Mesh(r.geo,voxMat);m.scale.setScalar(1/S);m.position.set(-HW,0,-HW);
+    m.castShadow=m.receiveShadow=true;terrain.add(m);chunks[ci]=m;chunkFaces[ci]=r.faces}
+}
+
+/* ---------- water: each cell holds 0..1 of water and some carried sediment ---------- */
+const EPS=.004,KC=2.5,KE=.08,KD=.05,VCRIT=.08;
+function moveW(i,j,f){const wi=water[i];if(wi<=0||f<=0)return;const ds=sed[i]*f/wi;water[i]=wi-f;water[j]+=f;sed[i]-=ds;sed[j]+=ds;wake(j)}
+function erodeSolid(j,i,a){
+  const v=acc[j]+a;
+  if(v>=1){clearSolid(j);sed[i]+=1;eroded++}else acc[j]=v;
+}
+function stepWater(){
+  const list=act;act=[];
+  for(let n=0;n<list.length;n++)wflag[list[n]]=0;
+  const L=list.length,rev=tickN&1;
+  for(let n0=0;n0<L;n0++){
+    const i=list[rev?L-1-n0:n0];
+    if(mat[i]){water[i]=0;sed[i]=0;continue}
+    if(water[i]<=EPS){water[i]=0;sed[i]=0;continue}
+    const col=(i/NY)|0,y=i-col*NY,z=(col/NX)|0,x=col-z*NX;
+    let flux=0;
+    if(y>0&&!mat[i-1]){const room=1-water[i-1];if(room>0){const f=Math.min(water[i],room);moveW(i,i-1,f);flux+=f*1.5}}
+    const w0=water[i];
+    if(w0>EPS){
+      for(let k=0;k<4;k++){
+        const xx=x+D4[k][0],zz=z+D4[k][1];
+        if(xx<0||zz<0||xx>=NX||zz>=NZ){const f=w0*.3,ds=sed[i]*f/water[i];water[i]-=f;sed[i]-=ds;flux+=f;continue}
+        const j=idx(xx,y,zz);if(mat[j])continue;
+        const wn=water[j];if(wn<w0){const f=(w0-wn)*(mat[j-1]||water[j-1]>.9?.24:.3);moveW(i,j,f);flux+=f}
+      }
+    }
+    if(water[i]>1&&y<NY-1&&!mat[i+1])moveW(i,i+1,water[i]-1);
+    /* erosion and deposition */
+    const w=water[i];
+    if(w>EPS){
+      /* Creek Care rule: carrying power grows with the square of speed above a critical speed */
+      const sp=flux/(w+.03),ex=Math.max(sp-VCRIT,0),cap=Math.min(KC*ex*ex,.25)*w+.02*flux,s=sed[i];
+      if(s<cap&&ex>0){
+        const d=(cap-s)*KE;
+        if(y>0){const b=i-1,m=mat[b];if(m&&ER[m]>0)erodeSolid(b,i,d*.6*ER[m])}
+        for(let k=0;k<4;k++){const xx=x+D4[k][0],zz=z+D4[k][1];if(xx<0||zz<0||xx>=NX||zz>=NZ)continue;
+          const j=idx(xx,y,zz),m=mat[j];if(m&&ER[m]>0)erodeSolid(j,i,d*.12*ER[m])}
+      }else if(s>cap){
+        const dp=(s-cap)*KD;sed[i]-=dp;acc[i]+=dp;
+        if(acc[i]>=1&&y>0&&mat[i-1]){acc[i]-=1;placeSolid(i,3);settled++}
+      }
+      if(flux<.002&&(y===NY-1||!water[i+1]))water[i]-=w<.03?.001:.00015;
+    }
+    if(!mat[i]&&water[i]>EPS)wake(i);else if(!mat[i]){water[i]=0;sed[i]=0}
+  }
+}
+/* ---------- gravity: sand pours, dirt holds unless undercut or soaked ---------- */
+function isWet(x,y,z,i){
+  if(y<NY-1&&water[i+1]>.2)return true;
+  for(const[dx,dz]of D4){const xx=x+dx,zz=z+dz;if(xx<0||zz<0||xx>=NX||zz>=NZ)continue;if(water[idx(xx,y,zz)]>.2)return true}
+  return false;
+}
+function stepFalls(){
+  if(!fq.length)return;
+  const list=fq;fq=[];
+  for(const i of list)fflag[i]=0;
+  let budget=8000;
+  for(const i of list){
+    if(budget--<=0){qFall(i);continue}
+    const m=mat[i];if(!m||m===6)continue;
+    const col=(i/NY)|0,y=i-col*NY;if(y===0)continue;
+    const z=(col/NX)|0,x=col-z*NX;
+    if(!mat[i-1]){
+      let sup=0;
+      for(const[dx,dz]of D4){const xx=x+dx,zz=z+dz;if(xx>=0&&zz>=0&&xx<NX&&zz<NZ&&mat[idx(xx,y,zz)])sup++}
+      if(LOOSE[m]||(m===5?sup===0:sup<2)){moveSolid(i,i-1);continue}
+    }
+    if(LOOSE[m]||((m===1||m===2)&&isWet(x,y,z,i)&&Math.random()<.35)){
+      const o=(Math.random()*4)|0;
+      for(let k=0;k<4;k++){
+        const dd=D4[(o+k)&3],xx=x+dd[0],zz=z+dd[1];
+        if(xx<0||zz<0||xx>=NX||zz>=NZ)continue;
+        const j=idx(xx,y,zz);
+        if(!mat[j]&&!mat[j-1]){moveSolid(i,j-1);break}
+      }
+    }
+  }
+}
+function tick(){
+  for(const i of springCells)if(!mat[i]){water[i]=1;wake(i)}
+  if(raining){
+    const nd=Math.max(1,Math.round(NX*NZ*.0015));
+    for(let k=0;k<nd;k++){
+      const x=(Math.random()*NX)|0,z=(Math.random()*NZ)|0,y=colTop[z*NX+x]+1;
+      if(y<NY){const i=idx(x,y,z);water[i]=Math.min(1,water[i]+.35);wake(i)}
+    }
+  }
+  stepWater();stepFalls();tickN++;
+}
+
+/* ---------- water drawing: one mesh, rebuilt ten times a second ---------- */
+let wCap=0,wGeo=null,wPos,wNor,wCol,waterFaces=0;
+const waterMesh=new THREE.Mesh(new THREE.BufferGeometry(),waterMat);
+waterMesh.frustumCulled=false;waterMesh.receiveShadow=true;waterMesh.renderOrder=2;scene.add(waterMesh);
+function ensureW(n){
+  if(n<=wCap)return;
+  wCap=Math.max(4096,n*1.5|0);
+  wPos=new Float32Array(wCap*12);wNor=new Int8Array(wCap*12);wCol=new Uint8Array(wCap*12);
+  const ix=new Uint32Array(wCap*6);for(let f=0;f<wCap;f++){const b=f*4,o=f*6;ix[o]=b;ix[o+1]=b+1;ix[o+2]=b+2;ix[o+3]=b;ix[o+4]=b+2;ix[o+5]=b+3}
+  if(wGeo)wGeo.dispose();
+  wGeo=new THREE.BufferGeometry();
+  wGeo.setAttribute('position',new THREE.BufferAttribute(wPos,3).setUsage(THREE.DynamicDrawUsage));
+  wGeo.setAttribute('normal',new THREE.BufferAttribute(wNor,3,true).setUsage(THREE.DynamicDrawUsage));
+  wGeo.setAttribute('color',new THREE.BufferAttribute(wCol,3,true).setUsage(THREE.DynamicDrawUsage));
+  wGeo.setIndex(new THREE.BufferAttribute(ix,1));
+  waterMesh.geometry=wGeo;
+}
+const QV=[ // per face: 4 corners as [dx,dy(0=bottom,1=top),dz]
+  [[0,0,0],[0,0,1],[0,1,1],[0,1,0]],   // -x
+  [[1,0,0],[1,1,0],[1,1,1],[1,0,1]],   // +x
+  null,null,
+  [[0,0,0],[0,1,0],[1,1,0],[1,0,0]],   // -z
+  [[0,0,1],[1,0,1],[1,1,1],[0,1,1]]];  // +z
+const SIDE=[[-1,0,0],[1,0,1],[0,-1,4],[0,1,5]];
+let wf=0;
+function emitW(x,y0,y1,z,d,cr,cg,cb){
+  const b=wf*12;
+  if(d===3){const P=[[0,1,0],[0,1,1],[1,1,1],[1,1,0]];
+    for(let k=0;k<4;k++){wPos[b+k*3]=x+P[k][0];wPos[b+k*3+1]=y1;wPos[b+k*3+2]=z+P[k][2];wNor[b+k*3]=0;wNor[b+k*3+1]=127;wNor[b+k*3+2]=0}}
+  else{const P=QV[d],a=AX[d],s=SG[d];
+    for(let k=0;k<4;k++){wPos[b+k*3]=x+P[k][0];wPos[b+k*3+1]=P[k][1]?y1:y0;wPos[b+k*3+2]=z+P[k][2];
+      wNor[b+k*3]=a===0?127*s:0;wNor[b+k*3+1]=0;wNor[b+k*3+2]=a===2?127*s:0}}
+  for(let k=0;k<4;k++){wCol[b+k*3]=cr;wCol[b+k*3+1]=cg;wCol[b+k*3+2]=cb}
+  wf++;
+}
+function rebuildWater(){
+  ensureW(act.length*2+64);
+  wf=0;
+  for(let n=0;n<act.length;n++){
+    const i=act[n],w=water[i];if(w<.03||mat[i])continue;
+    if(wf+5>=wCap){ensureW(wCap*2);}
+    const col=(i/NY)|0,y=i-col*NY,z=(col/NX)|0,x=col-z*NX,h=Math.min(1,w);
+    const tb=Math.min(1,sed[i]/(w+.02)*4);
+    const cr=(63+(140-63)*tb)|0,cg=(140+(110-140)*tb)|0,cb=(198+(70-198)*tb)|0;
+    if(y===NY-1||(!mat[i+1]&&water[i+1]<.03))emitW(x,y,y+h,z,3,cr,cg,cb);
+    for(const[dx,dz,d]of SIDE){
+      const xx=x+dx,zz=z+dz;
+      if(xx<0||zz<0||xx>=NX||zz>=NZ){emitW(x,y,y+h,z,d,cr,cg,cb);continue}
+      const j=idx(xx,y,zz);if(mat[j])continue;
+      const wn=Math.min(1,water[j]);if(wn<h-.05)emitW(x,y+wn,y+h,z,d,cr,cg,cb);
+    }
+  }
+  waterFaces=wf;
+  for(const k of['position','normal','color']){const at=wGeo.attributes[k];at.updateRange.offset=0;at.updateRange.count=wf*12;at.needsUpdate=true}
+  wGeo.setDrawRange(0,wf*6);
+  waterMesh.scale.setScalar(1/S);waterMesh.position.set(-HW,0,-HW);
+}
+
+/* ---------- the fox ---------- */
+const FP=hexes([0,0xe2701f,0xf3dcb2,0x5a2e1c,0x6e3f24,0x8b5530,0xd9a92e,0x2f9c86,0x237a68,0x8a5232,0x6b3a22,0x2b1a14,0xf8f4ec,0x1e1414,0xe88a78,0xf08a3a]);
+const FVS=.066;
+function makeFox(){
+  const X=20,Y=36,Z=16,g=new Uint8Array(X*Y*Z);
+  const F=(x0,x1,y0,y1,z0,z1,m)=>{for(let z=z0;z<=z1;z++)for(let x=x0;x<=x1;x++)for(let y=y0;y<=y1;y++)g[((z+4)*X+x+1)*Y+y]=m};
+  F(3,6,0,2,3,9,4);F(9,12,0,2,3,9,4);F(3,6,3,4,4,8,5);F(9,12,3,4,4,8,5);F(5,5,3,3,8,8,6);F(10,10,3,3,8,8,6);   // boots
+  F(4,6,5,7,4,7,1);F(9,11,5,7,4,7,1);                                   // legs
+  F(3,12,8,14,3,8,1);F(5,10,8,13,8,8,2);                                // body + belly
+  F(1,2,11,14,4,7,1);F(13,14,11,14,4,7,1);F(1,2,8,10,4,7,3);F(13,14,8,10,4,7,3); // arms + paws
+  for(let t=0;t<=7;t++)F(4+t,4+t,14-Math.round(t*5/7),14-Math.round(t*5/7),9,9,10); // strap
+  F(5,5,13,13,9,9,6);
+  F(9,13,6,10,9,10,9);F(9,13,10,10,9,10,10);F(11,11,8,8,10,10,6);       // satchel
+  F(3,12,15,16,3,9,7);F(8,9,10,14,9,9,7);F(8,9,9,9,9,9,8);              // scarf
+  F(1,14,17,25,2,10,1);F(4,11,25,25,3,9,15);                            // head
+  F(2,13,17,19,9,10,2);F(5,10,17,20,11,11,2);F(7,8,20,20,11,11,13);     // cheeks, muzzle, nose
+  F(6,6,18,18,11,11,11);F(9,9,18,18,11,11,11);F(7,8,17,17,11,11,11);    // smile
+  F(3,3,19,19,10,10,14);F(12,12,19,19,10,10,14);                        // blush
+  F(3,5,20,23,10,10,11);F(10,12,20,23,10,10,11);F(4,4,22,22,10,10,12);F(11,11,22,22,10,10,12); // eyes
+  F(3,5,25,25,10,10,3);F(10,12,25,25,10,10,3);                          // brows
+  F(0,0,17,20,5,9,1);F(15,15,17,20,5,9,1);F(0,0,17,18,7,9,2);F(15,15,17,18,7,9,2); // cheek fluff
+  F(6,9,26,26,4,8,1);F(7,9,27,27,5,7,1);F(8,8,28,28,6,6,1);             // hair tuft
+  for(let L=0;L<9;L++){const y=26+L,x1=Math.max(1,4-Math.floor(L/2.2));
+    for(let x=1;x<=x1;x++)for(let z=4;z<=6;z++){let m=L>=6?3:1;if(z===6&&L<6&&x>1&&x<x1)m=2;F(x,x,y,y,z,z,m);F(15-x,15-x,y,y,z,z,m)}}
+  for(let z=-3;z<=4;z++)for(let y=5;y<=19;y++)for(let x=11;x<=18;x++){         // tail
+    const dx=(x-14.5)/2.7,dy=(y-12)/5.6,dz=(z-1)/2.8;
+    if(dx*dx+dy*dy+dz*dz<=1&&!g[((z+4)*X+x+1)*Y+y])F(x,x,y,y,z,z,y>=15?2:1)}
+  const fcol=(m,x,y,z,c)=>{const f=1+jit(x,y,z)*.07;c[0]=FP[m*3]*f;c[1]=FP[m*3+1]*f;c[2]=FP[m*3+2]*f};
+  const r=meshRegion(g,X,Y,Z,0,X,0,Z,Y-1,fcol);
+  const mesh=new THREE.Mesh(r.geo,voxMat);mesh.scale.setScalar(FVS);mesh.position.set(-9*FVS,0,-10*FVS);
+  mesh.castShadow=mesh.receiveShadow=true;
+  const grp=new THREE.Group();grp.add(mesh);return grp;
+}
+const fox=makeFox();scene.add(fox);let foxY=null;
+
+/* ---------- rain streaks ---------- */
+const RN=500,rPos=new Float32Array(RN*6);
+for(let k=0;k<RN;k++){const x=(Math.random()-.5)*W,y=Math.random()*40,z=(Math.random()-.5)*W;rPos.set([x,y,z,x-.15,y+.9,z],k*6)}
+const rGeo=new THREE.BufferGeometry();rGeo.setAttribute('position',new THREE.BufferAttribute(rPos,3));
+const rainLines=new THREE.LineSegments(rGeo,new THREE.LineBasicMaterial({color:0xdfe7ef,transparent:true,opacity:.55}));
+rainLines.visible=false;rainLines.frustumCulled=false;scene.add(rainLines);
+
+/* ---------- picking: walk the ray through the block grid ---------- */
+const rc=new THREE.Raycaster(),ndc=new THREE.Vector2();
+function pick(px,py){
+  ndc.set(px/innerWidth*2-1,-(py/innerHeight)*2+1);rc.setFromCamera(ndc,camera);
+  const O=rc.ray.origin,Dd=rc.ray.direction;
+  const o=[(O.x+HW)*S,O.y*S,(O.z+HW)*S],d=[Dd.x,Dd.y,Dd.z],mx=[NX,NY,NZ];
+  let t0=0,t1=1e9,ea=-1;
+  for(let a=0;a<3;a++){
+    if(Math.abs(d[a])<1e-9){if(o[a]<0||o[a]>mx[a])return null;continue}
+    let ta=-o[a]/d[a],tb=(mx[a]-o[a])/d[a];if(ta>tb){const t=ta;ta=tb;tb=t}
+    if(ta>t0){t0=ta;ea=a}if(tb<t1)t1=tb;if(t0>t1)return null;
+  }
+  const p=[0,1,2].map(a=>o[a]+d[a]*(t0+1e-4));
+  const v=[0,1,2].map(a=>Math.min(mx[a]-1,Math.max(0,Math.floor(p[a]))));
+  const st=d.map(x=>x>0?1:-1),tD=d.map(x=>Math.abs(1/x)),tM=[0,1,2].map(a=>(d[a]>0?v[a]+1-p[a]:p[a]-v[a])*tD[a]);
+  let na=ea,ns=ea>=0?-st[ea]:0;
+  for(let k=0;k<6000;k++){
+    if(v[0]<0||v[1]<0||v[2]<0||v[0]>=NX||v[1]>=NY||v[2]>=NZ)return null;
+    if(mat[idx(v[0],v[1],v[2])]){const nn=[0,0,0];if(na>=0)nn[na]=ns;return{x:v[0],y:v[1],z:v[2],n:nn}}
+    const a=tM[0]<tM[1]?(tM[0]<tM[2]?0:2):(tM[1]<tM[2]?1:2);
+    v[a]+=st[a];tM[a]+=tD[a];na=a;ns=-st[a];
+  }
+  return null;
+}
+let tool='dig';
+const toastEl=document.getElementById('toast');let toastT=null;
+function toast(msg){toastEl.textContent=msg;toastEl.style.display='block';clearTimeout(toastT);toastT=setTimeout(()=>toastEl.style.display='none',1600)}
+function useTool(px,py){
+  const h=pick(px,py);if(!h)return;
+  const R=.95*S,Ri=Math.ceil(R);
+  if(tool==='dig'){
+    const cx=h.x,cy=h.y,cz=h.z;
+    for(let dz=-Ri;dz<=Ri;dz++)for(let dy=-Ri;dy<=Ri;dy++)for(let dx=-Ri;dx<=Ri;dx++){
+      if(dx*dx+dy*dy+dz*dz>R*R)continue;
+      const x=cx+dx,y=cy+dy,z=cz+dz;if(x<0||z<0||y<1||x>=NX||z>=NZ||y>=NY)continue;
+      const i=idx(x,y,z),m=mat[i];if(!m||m===6)continue;
+      clearSolid(i);bag[m===1?2:m]++;
+    }
+    return;
+  }
+  const cx=h.x+.5+h.n[0]*R,cy=h.y+.5+h.n[1]*R,cz=h.z+.5+h.n[2]*R;
+  let placed=0,empty=false;
+  for(let z=Math.floor(cz-R);z<=Math.floor(cz+R);z++)for(let y=Math.floor(cy-R);y<=Math.floor(cy+R);y++)for(let x=Math.floor(cx-R);x<=Math.floor(cx+R);x++){
+    if((x+.5-cx)**2+(y+.5-cy)**2+(z+.5-cz)**2>R*R)continue;
+    if(x<0||z<0||y<1||x>=NX||z>=NZ||y>=NY)continue;
+    const i=idx(x,y,z);if(mat[i])continue;
+    if(tool==='water'){water[i]=1;wake(i);continue}
+    let best=0;for(const m of[2,3,4,5])if(bag[m]>=1&&(!best||bag[m]>bag[best]))best=m;
+    if(!best){empty=true;break}
+    if(placeSolid(i,best)){bag[best]--;placed++}
+  }
+  if(tool==='build'&&empty&&!placed)toast('Bag is empty. Dig first.');
+}
+
+/* ---------- camera + touch ---------- */
+const portrait=()=>innerWidth<innerHeight;
+let theta=.55,phi=.62,R=portrait()?80:58,goalR=R,lastTouch=-1e9,foxView=false,phiGoal=null,thetaGoal=null;
+const homeT=new THREE.Vector3(0,7,0),tgt=homeT.clone(),goalT=homeT.clone(),ptrs=new Map();
+let pmode=null,pStart=[0,0],pCur=[0,0],holdT=null,repT=null,pinch=0;
+const hint=document.getElementById('hint');
+function stopTool(){clearTimeout(holdT);clearInterval(repT);holdT=repT=null}
+cv.addEventListener('pointerdown',e=>{
+  cv.setPointerCapture(e.pointerId);ptrs.set(e.pointerId,[e.clientX,e.clientY]);lastTouch=performance.now();hint.style.opacity=0;
+  if(ptrs.size===1){pmode='pending';pStart=[e.clientX,e.clientY];pCur=[e.clientX,e.clientY];
+    holdT=setTimeout(()=>{if(pmode==='pending'){pmode='tool';useTool(pCur[0],pCur[1]);repT=setInterval(()=>useTool(pCur[0],pCur[1]),110)}},200)}
+  else{stopTool();pmode='pinch';pinch=0}
+});
+cv.addEventListener('pointermove',e=>{
+  if(!ptrs.has(e.pointerId))return;
+  const p=ptrs.get(e.pointerId),dx=e.clientX-p[0],dy=e.clientY-p[1];
+  ptrs.set(e.pointerId,[e.clientX,e.clientY]);lastTouch=performance.now();
+  if(ptrs.size===1){
+    pCur=[e.clientX,e.clientY];
+    if(pmode==='pending'&&Math.hypot(pCur[0]-pStart[0],pCur[1]-pStart[1])>8){pmode='rotate';stopTool()}
+    if(pmode==='rotate'){thetaGoal=phiGoal=null;theta-=dx*.006;phi=Math.min(1.4,Math.max(.05,phi+dy*.004))}
+  }else if(ptrs.size===2){const[a,b]=[...ptrs.values()],dist=Math.hypot(a[0]-b[0],a[1]-b[1]);
+    if(pinch)goalR=Math.min(170,Math.max(4,goalR*pinch/dist));pinch=dist}
+});
+function up(e){
+  if(!ptrs.has(e.pointerId))return;
+  if(pmode==='pending'&&ptrs.size===1)useTool(pCur[0],pCur[1]);
+  ptrs.delete(e.pointerId);stopTool();if(!ptrs.size)pmode=null;pinch=0;
+}
+cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+cv.addEventListener('wheel',e=>{e.preventDefault();lastTouch=performance.now();goalR=Math.min(170,Math.max(4,goalR*(1+e.deltaY*.001)))},{passive:false});
+function placeCam(){camera.position.set(tgt.x+R*Math.cos(phi)*Math.sin(theta),tgt.y+R*Math.sin(phi),tgt.z+R*Math.cos(phi)*Math.cos(theta));camera.lookAt(tgt)}
+function resize(){const w=innerWidth,h=innerHeight;renderer.setSize(w,h);camera.aspect=w/h;camera.fov=w<h?60:45;camera.updateProjectionMatrix()}
+addEventListener('resize',resize);resize();
+
+/* ---------- controls ---------- */
+const eroEl=document.getElementById('ero'),busy=document.getElementById('busy'),statsEl=document.getElementById('stats'),bagEl=document.getElementById('bag');
+const segBtns=[...document.querySelectorAll('.seg button')],toolBtns=[...document.querySelectorAll('.tool')],rainBtn=document.getElementById('rain');
+toolBtns.forEach(b=>b.addEventListener('click',()=>{tool=b.dataset.t;toolBtns.forEach(o=>o.setAttribute('aria-pressed',o===b?'true':'false'))}));
+rainBtn.addEventListener('click',()=>{raining=!raining;rainBtn.setAttribute('aria-pressed',raining?'true':'false');rainLines.visible=raining;drawSky(raining)});
+let ready=false;
+function rebuild(){
+  ready=false;busy.textContent='Building '+(S===1?'big':sizeName())+'-block'+' creek…';busy.style.display='block';
+  requestAnimationFrame(()=>setTimeout(()=>{buildWorld();foxY=null;busy.style.display='none';ready=true},30));
+}
+segBtns.forEach(b=>b.addEventListener('click',()=>{S=+b.dataset.s;segBtns.forEach(o=>o.setAttribute('aria-pressed',o===b?'true':'false'));rebuild()}));
+const foxB=document.getElementById('foxb');
+foxB.addEventListener('click',()=>{foxView=!foxView;foxB.textContent=foxView?'Whole creek':'Fox';
+  if(foxView){goalR=5.5;phiGoal=.3;thetaGoal=fox.rotation.y+.2}else{goalT.copy(homeT);goalR=portrait()?80:58;phiGoal=.62}});
+document.getElementById('newc').addEventListener('click',()=>{seed=(Math.random()*1e9)|0;rebuild()});
+const sizeName=()=>S===1?'Big':S===2?'1/8':'1/4';
+const fmt=v=>v>=1e6?(v/1e6).toFixed(1)+'M':v>=1e3?Math.round(v/1e3)+'K':String(Math.round(v));
+function bagText(){
+  const v=S*S*S,parts=[];
+  for(const m of[2,3,4,5])if(bag[m]>=1)parts.push((bag[m]/v).toFixed(1)+' m³ '+NAMES[m]);
+  return parts.length?'Bag: '+parts.join(' · '):'Bag: empty, dig to fill it';
+}
+
+rebuild();
+let last=performance.now(),t=0,simAcc=0,wT=0,fr=0,fpsT=0,fps=0;
+function frame(now){
+  const raw=(now-last)/1000,dt=Math.min(.05,raw);last=now;t+=dt;
+  if(ready){
+    simAcc+=Math.min(.1,raw);const step=1/(60*S),t0=performance.now();
+    while(simAcc>=step){tick();simAcc-=step;if(performance.now()-t0>10){simAcc=0;break}}
+    if((fr&3)===0){bagEl.textContent=bagText();eroEl.textContent='Creek wore away '+(eroded/S**3).toFixed(1)+' m³ · laid down '+(settled/S**3).toFixed(1)+' m³ of sand'}
+    wT+=dt;if(wT>.1){wT=0;rebuildWater()}
+    const t1=performance.now();
+    for(const ci of dirty){dirty.delete(ci);remesh(ci);if(performance.now()-t1>7)break}
+    /* fox stands on whatever ground is under him */
+    const fc=foxCell[1]*NX+foxCell[0],gy=(colTop[fc]+1)/S;
+    if(foxY===null||gy>foxY)foxY=gy;else foxY+=(gy-foxY)*Math.min(1,dt*6);
+    fox.position.set(foxCell[0]/S+.5/S-HW,foxY,foxCell[1]/S+.5/S-HW);
+    fox.rotation.y=-Math.PI/2+.75+Math.sin(t*.5)*.35;
+  }
+  const ef=1-Math.exp(-dt*3);R+=(goalR-R)*ef;
+  if(foxView)goalT.set(fox.position.x,fox.position.y+1.1,fox.position.z);tgt.lerp(goalT,ef);
+  if(thetaGoal!==null){const d=((thetaGoal-theta)%(Math.PI*2)+Math.PI*3)%(Math.PI*2)-Math.PI;theta+=d*ef;if(Math.abs(d)<.002)thetaGoal=null}
+  if(phiGoal!==null){phi+=(phiGoal-phi)*ef;if(Math.abs(phiGoal-phi)<.002)phiGoal=null}
+  if(now-lastTouch>4000&&thetaGoal===null)theta+=dt*(foxView?.1:.03);
+  placeCam();
+  if(raining){for(let k=0;k<RN;k++){const b=k*6;let y=rPos[b+1]-dt*28;if(y<0)y+=40;rPos[b+1]=y;rPos[b+4]=y+.9}rGeo.attributes.position.needsUpdate=true}
+  renderer.render(scene,camera);
+  fr++;fpsT+=dt;
+  if(fpsT>=1){fps=Math.round(fr/fpsT);fr=0;fpsT=0;
+    if(ready){let tf=waterFaces;for(const f of chunkFaces)tf+=f;
+      statsEl.textContent=sizeName()+' blocks · '+fmt(solidCount)+' voxels · '+fmt(tf*2)+' triangles · '+fps+' fps';}}
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
