@@ -27,13 +27,19 @@ button:focus-visible{outline:2px solid #fff;outline-offset:2px}
 #knob{position:absolute;left:38px;top:38px;width:44px;height:44px;border-radius:50%;background:rgba(255,255,255,.75)}
 #jump{position:fixed;right:26px;bottom:44px;width:84px;height:84px;border-radius:50%;padding:0}
 #busy,#toast{position:fixed;left:50%;transform:translateX(-50%);font:600 15px system-ui,sans-serif;color:#fff;background:rgba(15,18,35,.65);padding:12px 18px;border-radius:999px;display:none;pointer-events:none;white-space:nowrap}
-#busy{top:50%}#toast{bottom:170px}
+#busy{top:50%}
+#panel{position:fixed;left:12px;right:12px;bottom:12px;max-width:460px;margin:0 auto;background:rgba(18,20,34,.88);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.18);border-radius:18px;padding:12px 14px 8px;color:#fff;font:15px system-ui,sans-serif;display:none;z-index:5}
+#panel.open{display:block}
+.ph{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px}.ph b{font:400 16px Silkscreen,monospace}
+.pr{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 0;border-top:1px solid rgba(255,255,255,.1)}
+.pr>span{font-size:14px;opacity:.92}#clock{font-variant-numeric:tabular-nums}
+.sg{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}.sg button{min-height:40px;padding:0 11px;font-size:14px}#toast{bottom:170px}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div class="hud">
-  <div class="top"><h1>Creek World</h1><span class="btns"><button id="foxb">Fox: Voxel</button><button id="look">Look: Clean</button></span></div>
+  <div class="top"><h1>Creek World</h1><button id="setb">Settings</button></div>
   <p class="line" id="stats">Building…</p>
   <p class="line" id="mem">Remembered places: none yet</p>
   <p class="line" id="bag">Bag: empty</p>
@@ -47,9 +53,579 @@ button:focus-visible{outline:2px solid #fff;outline-offset:2px}
 </div>
 <div id="joy"><div id="knob"></div></div>
 <button id="jump">Jump</button>
+<div id="panel" role="dialog" aria-label="Settings"><div class="ph"><b>Settings</b><button id="closeP">Done</button></div>
+  <div class="pr"><span>Time of day</span><span id="clock">–</span></div><div id="rows"></div></div>
 <div id="busy">Building…</div>
 <div id="toast"></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+/* From chriskizer91-ops/what-the-water-brings src/25_nature.js, unchanged */
+/* =====================================================================================================================
+   PKNature: the valley's own sounds (Nov 19 2026)
+   Every animal, insect, frog, the water, the wind and the weather, made from tones and noise, so that the game needs
+   no recordings and every sound is made the same way. Used by the game and by the sound board (soundboard.html), so
+   what is heard on the board is exactly what is heard in the valley.
+
+   The one thing that keeps them sounding like one place: every sound goes through the same chain:
+     the sound -> air (a low-pass that closes with distance) -> level (falls 6 dB each time the distance doubles past 8 m)
+               -> left/right -> the valley, plus a share sent to one shared valley echo (more of it the farther away)
+   and each sound's level is set from measurement (LEVEL, in dB), so none stands out from the rest.
+
+   PKNature.make(ctx, dest) -> N
+     N.call(id, { dist, pan, when, gain })    one call or event (a cardinal's song, a deer's snort, a clap of thunder)
+     N.bed(id).set(level, params)            a sound that goes on (the creek, the wind, rain, crickets, katydids, fire)
+     N.amb.update(dt, state)                 the valley left to itself: which sounds, how often, by the hour and place
+     N.user[id] = { gain, on }               the board's settings (gain 0 to 2, on or off)
+     N.legacy(id)                            the old version of a sound, as the game had it before (for comparing)
+   PKNature.META lists every sound: id, name, group, where, kind ('call' or 'bed'), old (has an old version).
+   ===================================================================================================================== */
+(function (global) {
+  'use strict';
+  function rnd(a, b) { return a + Math.random() * (b - a); }
+  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+  function db(x) { return Math.pow(10, x / 20); }
+
+  // what each sound is, where it lives, and how it is grouped on the board
+  var META = [
+    // birds by day
+    { id: 'cardinal', name: 'Northern cardinal', group: 'Birds by day', where: 'In the trees about the trailhead, all day; most at dawn.', old: true },
+    { id: 'wren', name: 'Carolina wren', group: 'Birds by day', where: 'In the brush, all day. Small bird, very loud song.', old: true },
+    { id: 'chickadee', name: 'Carolina chickadee', group: 'Birds by day', where: 'In the trees, all day.', old: true },
+    { id: 'dove', name: 'Mourning dove', group: 'Birds by day', where: 'Far off, morning and evening.', old: true },
+    { id: 'swallows', name: 'Swallows', group: 'Birds by day', where: 'Low over the meadow and the water, now and then.' },
+    { id: 'roadrunner', name: 'Greater roadrunner', group: 'Birds by day', where: 'Down the county road, now and then by day.' },
+    { id: 'teal', name: 'Blue-winged teal', group: 'Birds by day', where: 'On the stock pond and the spring pool.' },
+    { id: 'heron', name: 'Great blue heron', group: 'Birds by day', where: 'When the heron takes off from a pool.' },
+    { id: 'hawk', name: 'Red-tailed hawk', group: 'Birds by day', where: 'High over the valley, rarely.' },
+    // insects and frogs
+    { id: 'cicada', name: 'Cicadas', group: 'Insects and frogs', where: 'Up in the trees on the hot afternoons.' },
+    { id: 'crickets', name: 'Field crickets', group: 'Insects and frogs', where: 'In the grass, evening and all night.', kind: 'bed', old: true },
+    { id: 'katydids', name: 'Katydids', group: 'Insects and frogs', where: 'In the trees at night.', kind: 'bed' },
+    { id: 'cricketfrog', name: 'Cricket frogs', group: 'Insects and frogs', where: 'Along the creek banks; most in the evening.' },
+    { id: 'treefrog', name: 'Green tree frog', group: 'Insects and frogs', where: 'By the water, evening and night; many after the storm.', old: true },
+    { id: 'leopard', name: 'Leopard frog', group: 'Insects and frogs', where: 'On the banks, close to the water, by day.' },
+    { id: 'bullfrog', name: 'Bullfrog', group: 'Insects and frogs', where: 'At the stock pond, evening and night.' },
+    // at night
+    { id: 'owl', name: 'Great horned owl', group: 'At night', where: 'On the trestle and in the far trees; sometimes a second one answers.', old: true },
+    { id: 'chuck', name: "Chuck-will's-widow", group: 'At night', where: 'Far off, after dark and before dawn.' },
+    { id: 'coyote', name: 'Coyotes', group: 'At night', where: 'Very far off, once in a long while.' },
+    // animals moving
+    { id: 'deer', name: 'Deer snort and bound away', group: 'Animals moving', where: 'When the deer see him coming.' },
+    { id: 'armadillo', name: 'Armadillo in the leaves', group: 'Animals moving', where: 'Along the trail, evening and night.' },
+    { id: 'splash', name: 'Bass jumping', group: 'Animals moving', where: 'In the Blue Hole.' },
+    { id: 'plop', name: 'Turtle slides in', group: 'Animals moving', where: 'Off the log at the stock pond, and a skipped stone sinking.' },
+    // water, wind and weather
+    { id: 'creek', name: 'The creek', group: 'Water, wind and weather', where: 'Whenever he is near the water; louder and wilder in the flood.', kind: 'bed', old: true },
+    { id: 'wind', name: 'Wind in the leaves', group: 'Water, wind and weather', where: 'Always, softly; hard in the storm.', kind: 'bed' },
+    { id: 'rain', name: 'Rain', group: 'Water, wind and weather', where: 'The storm.', kind: 'bed', old: true },
+    { id: 'thunder', name: 'Thunder', group: 'Water, wind and weather', where: 'The storm: near, then farther off.', old: true },
+    { id: 'falls', name: 'The Dry Falls running', group: 'Water, wind and weather', where: 'After the storm, when the Dry Fork pours over the falls.', kind: 'bed' },
+    { id: 'fire', name: 'The fire in the cave', group: 'Water, wind and weather', where: 'The ending.', kind: 'bed' }
+  ];
+  var BYID = {}; META.forEach(function (m) { m.kind = m.kind || 'call'; BYID[m.id] = m; });
+
+  // each sound's level, in dB, set from measuring them all (tools/nature_measure.py) so that, at the distance it is usually
+  // heard from, none stands out from the rest. Raise or lower one here, or with the board's slider.
+  var LEVEL = {
+    cardinal: -15.2, wren: -14.2, chickadee: -15.9, dove: -16.7, swallows: -15.8, roadrunner: -13.6, teal: -8.4, heron: -9.9,
+    hawk: -7.9, cicada: -10.3, crickets: -30.2, katydids: -12.9, cricketfrog: -16.5, treefrog: -13.4, leopard: -18.1, bullfrog: -20.9,
+    owl: -17.0, chuck: -12.8, coyote: -12.2, deer: -19.1, armadillo: -19.0, splash: -14.9, plop: -14.8, creek: -16.1,
+    wind: -7.5, rain: -15.1, thunder: -13.1, falls: -16.3, fire: -20.0
+  };
+  // how far away each is usually heard from in the valley, in metres: [nearest, farthest]
+  var RANGE = {
+    cardinal: [14, 45], wren: [10, 40], chickadee: [12, 40], dove: [35, 90], swallows: [8, 25], roadrunner: [30, 80], teal: [15, 45], heron: [10, 30], hawk: [90, 180],
+    cicada: [20, 70], cricketfrog: [6, 25], treefrog: [10, 35], leopard: [4, 14], bullfrog: [15, 50],
+    owl: [25, 70], chuck: [70, 160], coyote: [400, 800], deer: [8, 16], armadillo: [3, 7], splash: [6, 18], plop: [6, 16], thunder: [300, 3000]
+  };
+
+  function curveOf(pts, n, log) {
+    var c = new Float32Array(n), j = 0;
+    for (var i = 0; i < n; i++) {
+      var u = n === 1 ? 0 : i / (n - 1);
+      while (j < pts.length - 2 && u > pts[j + 1][0]) j++;
+      var a = pts[j], b = pts[j + 1] || a, f = b[0] === a[0] ? 0 : clamp((u - a[0]) / (b[0] - a[0]), 0, 1);
+      c[i] = log ? Math.exp(Math.log(Math.max(1e-4, a[1])) + (Math.log(Math.max(1e-4, b[1])) - Math.log(Math.max(1e-4, a[1]))) * f) : a[1] + (b[1] - a[1]) * f;
+    }
+    return c;
+  }
+  function scaled(c, k) { var o = new Float32Array(c.length); for (var i = 0; i < c.length; i++) o[i] = c[i] * k; return o; }
+
+  function noiseBuf(ctx, kind, sec) {
+    var n = Math.round(ctx.sampleRate * sec), b = ctx.createBuffer(1, n, ctx.sampleRate), d = b.getChannelData(0);
+    var b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, last = 0;
+    for (var i = 0; i < n; i++) {
+      var w = Math.random() * 2 - 1;
+      if (kind === 'white') d[i] = w * 0.5;
+      else if (kind === 'pink') {   // Paul Kellet's filter
+        b0 = 0.99886 * b0 + w * 0.0555179; b1 = 0.99332 * b1 + w * 0.0750759; b2 = 0.969 * b2 + w * 0.153852; b3 = 0.8665 * b3 + w * 0.3104856;
+        b4 = 0.55 * b4 + w * 0.5329522; b5 = -0.7616 * b5 - w * 0.016898; d[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11; b6 = w * 0.115926;
+      } else { last = (last + 0.02 * w) / 1.02; d[i] = last * 3.5; }
+    }
+    // smooth the loop point
+    var m = Math.min(2000, n >> 3); for (var k = 0; k < m; k++) { var f = k / m; d[n - m + k] = d[n - m + k] * (1 - f) + d[k] * f; }
+    return b;
+  }
+  // the valley's echo: a short, soft, darkening tail with a few reflections off the bluff
+  function makeIR(ctx, sec) {
+    var n = Math.round(ctx.sampleRate * sec), b = ctx.createBuffer(2, n, ctx.sampleRate);
+    for (var ch = 0; ch < 2; ch++) {
+      var d = b.getChannelData(ch), y = 0;
+      for (var i = 0; i < n; i++) {
+        var t = i / ctx.sampleRate, x = (Math.random() * 2 - 1) * Math.exp(-t / 0.5) * (t < 0.015 ? t / 0.015 : 1);
+        var a = 0.15 + 0.8 * Math.min(1, t / 1.6); y = y + (1 - a) * (x - y); d[i] = y;
+      }
+      [[0.07, 0.35], [0.13, 0.22], [0.21, 0.14], [0.34, 0.08]].forEach(function (r) { var k = Math.round((r[0] + (ch ? 0.006 : 0)) * ctx.sampleRate); for (var q = 0; q < 220 && k + q < n; q++) d[k + q] += r[1] * (Math.random() * 2 - 1) * (1 - q / 220); });
+    }
+    return b;
+  }
+
+  function make(ctx, dest) {
+    // mix: the game's two settings, Nature (every creature, the water and the weather) and Wind (on its own)
+    var N = { ctx: ctx, user: {}, META: META, LEVEL: LEVEL, RANGE: RANGE, beds: {}, live: [], mix: { nature: 1, wind: 1 } };
+    var out = ctx.createGain(); out.gain.value = 1;
+    var lim = ctx.createDynamicsCompressor(); lim.threshold.value = -12; lim.knee.value = 8; lim.ratio.value = 6; lim.attack.value = 0.004; lim.release.value = 0.3;
+    out.connect(lim); lim.connect(dest || ctx.destination);
+    var verb = ctx.createConvolver(); verb.buffer = makeIR(ctx, 2.4); var vg = ctx.createGain(); vg.gain.value = 1.0; verb.connect(vg); vg.connect(out);
+    var legacyOut = ctx.createGain(); legacyOut.gain.value = 1; legacyOut.connect(dest || ctx.destination);
+    N.out = out; N.legacyOut = legacyOut;
+    var NB = { white: noiseBuf(ctx, 'white', 4), pink: noiseBuf(ctx, 'pink', 4), brown: noiseBuf(ctx, 'brown', 4) };
+
+    function userGain(id) { var u = N.user[id], m = BYID[id]; if (u && u.on === false) return 0; if (!u && m && m.off) return 0; return (u && u.gain != null ? u.gain : 1) * db(LEVEL[id] || 0) * (id === 'wind' ? N.mix.wind : N.mix.nature); }
+    N.userGain = userGain;
+    // the one chain every sound goes through
+    function chain(o) {
+      var d = Math.max(1, o.dist == null ? 12 : o.dist), base = (o.gain == null ? 1 : o.gain) * (o.raw ? 1 : userGain(o.id)), near = Math.min(1, 8 / d);
+      var inp = ctx.createGain();
+      var lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = Math.max(1400, 17000 * Math.exp(-d / 70)); lp.Q.value = 0.5;
+      var g = ctx.createGain(); g.gain.value = base * near;
+      var wet = ctx.createGain(); wet.gain.value = base * 0.3 * Math.pow(near, 0.4);
+      inp.connect(lp); lp.connect(g); lp.connect(wet); wet.connect(verb);
+      if (ctx.createStereoPanner) { var pn = ctx.createStereoPanner(); pn.pan.value = clamp(o.pan || 0, -1, 1); g.connect(pn); pn.connect(out); } else g.connect(out);
+      return inp;
+    }
+    N.chain = chain;
+
+    // ---------------------------------------------------------------- the two building blocks
+    // a voice: a tone (with overtones if wanted) whose pitch follows a curve and whose loudness follows an envelope
+    function tonal(dst, t, dur, o) {
+      var rate = o.jit ? o.jit[0] : 0, n = Math.max(24, Math.min(6000, Math.round(dur * Math.max(150, rate * 2))));
+      var fc = Array.isArray(o.f) ? curveOf(o.f, n, true) : null;
+      var ac = curveOf(o.a || [[0, 0], [0.12, 1], [0.75, 1], [1, 0]], n, false);
+      if (o.jit) { var hold = 1, step = Math.max(1, Math.round(n / (dur * rate))); for (var i = 0; i < n; i++) { if (i % step === 0) hold = 1 - o.jit[1] * Math.random(); ac[i] *= hold; } }
+      var env = ctx.createGain(); env.gain.value = 0; env.gain.setValueCurveAtTime(scaled(ac, o.amp == null ? 1 : o.amp), t, dur);
+      var tail = env;
+      if (o.am) { var amg = ctx.createGain(); amg.gain.value = 1 - o.am[1] / 2; var lfo = ctx.createOscillator(); lfo.frequency.value = o.am[0]; var lg = ctx.createGain(); lg.gain.value = o.am[1] / 2; lfo.connect(lg); lg.connect(amg.gain); lfo.start(t); lfo.stop(t + dur + 0.05); env.connect(amg); tail = amg; }
+      if (o.filt) o.filt.forEach(function (fl) { var bq = ctx.createBiquadFilter(); bq.type = fl[0]; bq.frequency.value = fl[1]; bq.Q.value = fl[2] == null ? 0.7 : fl[2]; tail.connect(bq); tail = bq; });
+      tail.connect(dst);
+      [[1, 1]].concat(o.harm || []).forEach(function (h) {
+        var os = ctx.createOscillator(); os.type = h[2] || o.type || 'sine';
+        if (fc) os.frequency.setValueCurveAtTime(scaled(fc, h[0]), t, dur); else os.frequency.value = o.f * h[0];
+        var hg = ctx.createGain(); hg.gain.value = h[1]; os.connect(hg); hg.connect(env);
+        if (o.vib) { var vl = ctx.createOscillator(); vl.frequency.value = o.vib[0]; var vgn = ctx.createGain(); vgn.gain.value = (fc ? fc[0] : o.f) * h[0] * o.vib[1]; vl.connect(vgn); vgn.connect(os.frequency); vl.start(t); vl.stop(t + dur + 0.05); }
+        os.start(t); os.stop(t + dur + 0.05);
+      });
+      return t + dur;
+    }
+    // a breath of noise, shaped by filters (whose pitch may follow a curve) and an envelope
+    function hiss(dst, t, dur, o) {
+      var rate = o.jit ? o.jit[0] : 0, n = Math.max(24, Math.min(6000, Math.round(dur * Math.max(150, rate * 2))));
+      var s = ctx.createBufferSource(); s.buffer = NB[o.buf || 'white']; s.loop = true;
+      var ac = curveOf(o.a || [[0, 0], [0.1, 1], [0.7, 0.8], [1, 0]], n, false);
+      if (o.jit) { var hold = 1, step = Math.max(1, Math.round(n / (dur * rate))); for (var i = 0; i < n; i++) { if (i % step === 0) hold = 1 - o.jit[1] * Math.random(); ac[i] *= hold; } }
+      var env = ctx.createGain(); env.gain.value = 0; env.gain.setValueCurveAtTime(scaled(ac, o.amp == null ? 1 : o.amp), t, dur);
+      var node = s;
+      (o.filt || []).forEach(function (fl) { var bq = ctx.createBiquadFilter(); bq.type = fl[0]; if (Array.isArray(fl[1])) { bq.frequency.value = fl[1][0][1]; bq.frequency.setValueCurveAtTime(curveOf(fl[1], 64, true), t, dur); } else bq.frequency.value = fl[1]; bq.Q.value = fl[2] == null ? 0.7 : fl[2]; node.connect(bq); node = bq; });
+      node.connect(env); var tail = env;
+      if (o.am) { var amg = ctx.createGain(); amg.gain.value = 1 - o.am[1] / 2; var lfo = ctx.createOscillator(); lfo.frequency.value = o.am[0]; var lg = ctx.createGain(); lg.gain.value = o.am[1] / 2; lfo.connect(lg); lg.connect(amg.gain); lfo.start(t); lfo.stop(t + dur + 0.05); env.connect(amg); tail = amg; }
+      tail.connect(dst);
+      s.start(t, Math.random() * 3); s.stop(t + dur + 0.05);
+      return t + dur;
+    }
+    N.tonal = tonal; N.hiss = hiss;
+
+    // ---------------------------------------------------------------- the calls: each takes (t, where to, options) and returns when it ends
+    var R = {};
+    R.cardinal = function (t, d) {   // "cheer cheer cheer", sometimes "birdy birdy birdy" after
+      var n = 3 + (Math.random() * 4 | 0), hi = rnd(3600, 4100), lo = rnd(1900, 2200), e = t;
+      for (var i = 0; i < n; i++) e = tonal(d, t + i * 0.31, 0.23, { f: [[0, hi * 0.82], [0.14, hi], [1, lo]], a: [[0, 0], [0.12, 1], [0.6, 0.85], [1, 0]], harm: [[2, 0.06]], amp: 0.32 });
+      if (Math.random() < 0.5) { var t2 = t + n * 0.31 + 0.1; for (var q = 0; q < 6; q++) e = tonal(d, t2 + q * 0.11, 0.08, { f: [[0, 2100], [1, 3300]], a: [[0, 0], [0.2, 1], [1, 0]], harm: [[2, 0.05]], amp: 0.25 }); }
+      return e;
+    };
+    R.wren = function (t, d) {   // "teakettle teakettle teakettle", loud and rich
+      var n = 3 + (Math.random() * 3 | 0), k = rnd(0.95, 1.08), e = t;
+      for (var i = 0; i < n; i++) {
+        var p = t + i * 0.34;
+        tonal(d, p, 0.075, { f: [[0, 2600 * k], [1, 4300 * k]], a: [[0, 0], [0.2, 1], [1, 0]], harm: [[2, 0.12]], amp: 0.34 });
+        tonal(d, p + 0.09, 0.08, { f: [[0, 4400 * k], [1, 2800 * k]], a: [[0, 0], [0.15, 1], [1, 0]], harm: [[2, 0.12]], amp: 0.34 });
+        e = tonal(d, p + 0.19, 0.1, { f: [[0, 3000 * k], [0.4, 3700 * k], [1, 2600 * k]], a: [[0, 0], [0.2, 1], [1, 0]], harm: [[2, 0.1]], amp: 0.3 });
+      }
+      return e;
+    };
+    R.chickadee = function (t, d) {   // Carolina chickadee: "fee-bee fee-bay", four clear notes
+      var k = rnd(0.96, 1.04), notes = [4100, 3150, 3800, 2850], e = t;
+      notes.forEach(function (f, i) { e = tonal(d, t + i * 0.3, 0.22, { f: [[0, f * k * 1.01], [1, f * k * 0.98]], a: [[0, 0], [0.15, 1], [0.8, 0.9], [1, 0]], amp: 0.22 }); });
+      return e;
+    };
+    R.dove = function (t, d) {   // "coo-OO-oo, oo, oo": low and breathy
+      var k = rnd(0.95, 1.05), e = t;
+      function coo(p, dur, f0, f1, a) { hiss(d, p, dur, { buf: 'pink', filt: [['bandpass', f0 * 2, 3]], a: [[0, 0], [0.25, 1], [0.7, 0.7], [1, 0]], amp: a * 0.25 }); return tonal(d, p, dur, { f: [[0, f0], [1, f1]], a: [[0, 0], [0.22, 1], [0.7, 0.85], [1, 0]], harm: [[2, 0.14]], vib: [5, 0.006], amp: a }); }
+      coo(t, 0.34, 470 * k, 560 * k, 0.5); coo(t + 0.4, 0.46, 600 * k, 540 * k, 0.62);
+      [1.15, 1.75, 2.35].forEach(function (p) { e = coo(t + p, 0.4, 525 * k, 480 * k, 0.5); });
+      return e;
+    };
+    R.swallows = function (t, d) {   // quick twitters as a few go over
+      var n = 9 + (Math.random() * 8 | 0), e = t;
+      for (var i = 0; i < n; i++) { var p = t + rnd(0, 1.7), f0 = rnd(2800, 6200), f1 = f0 * rnd(0.7, 1.4); e = Math.max(e, tonal(d, p, rnd(0.03, 0.07), { f: [[0, f0], [1, f1]], a: [[0, 0], [0.25, 1], [1, 0]], amp: rnd(0.08, 0.2) })); }
+      return e;
+    };
+    R.roadrunner = function (t, d) {   // a run of falling coos; sometimes a clatter of the bill first
+      var p = t, e = t;
+      if (Math.random() < 0.4) { for (var c = 0; c < 14; c++) hiss(d, p + c * 0.045, 0.008, { filt: [['bandpass', 2300, 3]], a: [[0, 1], [1, 0]], amp: rnd(0.3, 0.5) }); p += 0.9; }
+      var f = rnd(540, 580);
+      for (var i = 0; i < 6; i++) { e = tonal(d, p + i * 0.55, 0.32, { f: [[0, f * 1.03], [1, f * 0.97]], a: [[0, 0], [0.25, 1], [0.7, 0.8], [1, 0]], harm: [[2, 0.1]], amp: 0.42 }); f *= 0.94; }
+      return e;
+    };
+    R.teal = function (t, d) {   // the drake's thin "peep", and sometimes the hen's soft quacks
+      var e = t, n = 2 + (Math.random() * 3 | 0);
+      for (var i = 0; i < n; i++) e = tonal(d, t + i * rnd(0.24, 0.32), 0.12, { f: [[0, 4300], [1, 3700]], a: [[0, 0], [0.2, 1], [1, 0]], harm: [[2, 0.05]], amp: 0.14 });
+      if (Math.random() < 0.45) { var p = e + 0.35; for (var q = 0; q < 3; q++) e = tonal(d, p + q * 0.24, 0.13, { type: 'sawtooth', f: [[0, 430 - q * 15], [1, 380 - q * 15]], a: [[0, 0], [0.1, 1], [1, 0]], jit: [60, 0.3], filt: [['bandpass', 1100, 2.5]], amp: 0.5 - q * 0.1 }); }
+      return e;
+    };
+    R.heron = function (t, d) {   // "frahnk": a hoarse croak or three as it lifts off
+      var n = 1 + (Math.random() * 3 | 0), e = t;
+      for (var i = 0; i < n; i++) { var dur = i === n - 1 ? 0.4 : 0.55; e = tonal(d, t + i * 0.75, dur, { type: 'sawtooth', f: [[0, 150], [0.3, 168], [1, 118]], a: [[0, 0], [0.08, 1], [0.6, 0.8], [1, 0]], jit: [45, 0.7], filt: [['bandpass', 900, 1.3]], amp: 0.9 }); hiss(d, t + i * 0.75, dur, { filt: [['bandpass', 1600, 1.5]], a: [[0, 0], [0.1, 1], [1, 0]], jit: [45, 0.6], amp: 0.25 }); }
+      return e;
+    };
+    R.hawk = function (t, d) {   // the long, hoarse "kee-eeeer" from high up
+      var dur = rnd(1.8, 2.3);
+      tonal(d, t, dur, { type: 'sawtooth', f: [[0, 2400], [0.15, 3100], [1, 2000]], a: [[0, 0], [0.1, 1], [0.6, 0.8], [1, 0]], jit: [80, 0.6], filt: [['bandpass', 2800, 0.9]], amp: 0.5 });
+      return hiss(d, t, dur, { filt: [['bandpass', [[0, 2800], [1, 2200]], 2]], a: [[0, 0], [0.1, 1], [0.6, 0.8], [1, 0]], jit: [80, 0.5], amp: 0.3 });
+    };
+    R.cicada = function (t, d) {   // a long swell of buzzing that rises and falls away
+      var dur = rnd(7, 11), r = rnd(95, 130), sh = rnd(-200, 200);
+      hiss(d, t, dur, { filt: [['bandpass', [[0, 4300 + sh], [0.6, 5000 + sh], [1, 4600 + sh]], 6]], am: [r, 0.9], a: [[0, 0], [0.3, 1], [0.7, 0.95], [1, 0]], amp: 1.6 });
+      return hiss(d, t, dur, { filt: [['bandpass', [[0, 6200 + sh], [1, 6600 + sh]], 6]], am: [r, 0.9], a: [[0, 0], [0.3, 1], [0.7, 0.9], [1, 0]], amp: 0.8 });
+    };
+    R.cricketfrog = function (t, d) {   // clicks like two pebbles knocked together, speeding up
+      var n = 12 + (Math.random() * 16 | 0), p = t, gap = 0.55, f = rnd(3300, 3800);
+      for (var i = 0; i < n; i++) { tonal(d, p, 0.025, { f: [[0, f], [1, f * 0.86]], a: [[0, 0], [0.05, 1], [1, 0]], amp: 0.3 }); hiss(d, p, 0.015, { filt: [['bandpass', 3000, 4]], a: [[0, 1], [1, 0]], amp: 0.35 }); p += gap; gap = Math.max(0.15, gap * 0.9); }
+      return p;
+    };
+    R.treefrog = function (t, d) {   // "quonk, quonk, quonk": nasal, like a far-off bell
+      var n = 5 + (Math.random() * 6 | 0), gap = rnd(0.6, 0.8), f = rnd(840, 940), e = t;
+      for (var i = 0; i < n; i++) e = tonal(d, t + i * gap, 0.14, { type: 'sawtooth', f: [[0, f], [0.3, f * 1.05], [1, f * 0.97]], a: [[0, 0], [0.1, 1], [0.6, 0.7], [1, 0]], filt: [['bandpass', 1800, 2.2]], amp: 0.7 });
+      return e;
+    };
+    R.leopard = function (t, d) {   // a low rattling snore, then a few chuckles
+      var e = hiss(d, t, 1.5, { buf: 'pink', filt: [['bandpass', 1100, 1.4]], am: [rnd(14, 20), 1], a: [[0, 0], [0.05, 1], [0.8, 0.8], [1, 0]], amp: 1.4 });
+      var n = 3 + (Math.random() * 3 | 0); for (var i = 0; i < n; i++) e = tonal(d, t + 1.7 + i * 0.18, 0.08, { type: 'sawtooth', f: [[0, 360], [1, 330]], a: [[0, 0], [0.15, 1], [1, 0]], jit: [50, 0.4], filt: [['bandpass', 1000, 2]], amp: 0.5 });
+      return e;
+    };
+    R.bullfrog = function (t, d) {   // "jug-o-rum", deep
+      var n = 3 + (Math.random() * 2 | 0), e = t, f = rnd(115, 130);
+      for (var i = 0; i < n; i++) { var dur = rnd(0.55, 0.75); e = tonal(d, t + i * (dur + 0.35), dur, { type: 'sawtooth', f: [[0, f], [0.3, f * 1.12], [1, f * 0.92]], a: [[0, 0], [0.12, 1], [0.7, 0.85], [1, 0]], jit: [28, 0.5], filt: [['lowpass', 520, 5]], amp: 1.0 }); }
+      return e;
+    };
+    function hootRun(d, t, f, k) {   // the great horned owl's rhythm: hoo, h'hoo, hoooo, hoo, hoo
+      var e = t;
+      [[0, 0.34], [0.46, 0.13], [0.64, 0.32], [1.42, 0.34], [1.98, 0.38]].forEach(function (q) {
+        tonal(d, t + q[0] * k, q[1], { buf: 'pink', f: [[0, f * 0.96], [0.25, f], [1, f * 0.93]], a: [[0, 0], [0.2, 1], [0.7, 0.85], [1, 0]], harm: [[2, 0.07], [3, 0.02]], amp: 0.6 });
+        e = hiss(d, t + q[0] * k, q[1], { buf: 'pink', filt: [['bandpass', f * 2.2, 2]], a: [[0, 0], [0.2, 1], [1, 0]], amp: 0.08 });
+      });
+      return e;
+    }
+    R.owl = function (t, d, o) {   // and sometimes his mate answers, higher and from somewhere else
+      var e = hootRun(d, t, rnd(255, 280), 1);
+      if (Math.random() < 0.45) { var d2 = chain({ id: 'owl', dist: (o.dist || 40) * rnd(1.2, 1.8), pan: -(o.pan || 0) * 0.8, gain: o.gain }); e = hootRun(d2, e + rnd(1.2, 2.4), rnd(320, 350), 0.9); }
+      return e;
+    };
+    R.chuck = function (t, d) {   // "chuck-will's-WID-ow", over and over, then quiet
+      var n = 6 + (Math.random() * 7 | 0), gap = rnd(1.05, 1.2), k = rnd(0.95, 1.05), e = t;
+      for (var i = 0; i < n; i++) {
+        var p = t + i * gap;
+        tonal(d, p, 0.04, { f: [[0, 900 * k], [1, 800 * k]], a: [[0, 0], [0.3, 1], [1, 0]], amp: 0.12 });
+        tonal(d, p + 0.12, 0.18, { f: [[0, 1100 * k], [0.6, 2500 * k], [1, 2300 * k]], a: [[0, 0], [0.2, 1], [1, 0.6]], harm: [[2, 0.08]], amp: 0.4 });
+        tonal(d, p + 0.31, 0.13, { f: [[0, 2350 * k], [1, 1500 * k]], a: [[0, 0.6], [0.2, 1], [1, 0.4]], harm: [[2, 0.08]], amp: 0.42 });
+        e = tonal(d, p + 0.45, 0.16, { f: [[0, 1500 * k], [1, 1100 * k]], a: [[0, 0.4], [0.3, 0.8], [1, 0]], harm: [[2, 0.06]], amp: 0.35 });
+      }
+      return e;
+    };
+    R.coyote = function (t, d) {   // a few voices at once: yips that turn to wavering howls, far off
+      var e = t, voices = 3 + (Math.random() * 2 | 0);
+      for (var v = 0; v < voices; v++) {
+        var p = t + rnd(0, 1.2), k = rnd(0.85, 1.2);
+        var yips = 2 + (Math.random() * 5 | 0); for (var y = 0; y < yips; y++) { tonal(d, p, 0.08, { f: [[0, 650 * k], [1, 1250 * k]], a: [[0, 0], [0.2, 1], [1, 0]], harm: [[2, 0.3], [3, 0.1]], amp: 0.25 }); p += rnd(0.12, 0.22); }
+        var h = rnd(1.2, 2.2); e = Math.max(e, tonal(d, p, h, { f: [[0, 520 * k], [0.3, 950 * k], [0.7, 880 * k], [1, 600 * k]], a: [[0, 0], [0.15, 1], [0.8, 0.8], [1, 0]], harm: [[2, 0.28], [3, 0.1]], vib: [5.5, 0.025], amp: 0.3 }));
+        if (Math.random() < 0.6) e = Math.max(e, tonal(d, p + h + 0.2, rnd(0.8, 1.4), { f: [[0, 800 * k], [0.5, 1000 * k], [1, 650 * k]], a: [[0, 0], [0.2, 1], [1, 0]], harm: [[2, 0.25]], vib: [6, 0.03], amp: 0.22 }));
+      }
+      return e;
+    };
+    R.deer = function (t, d) {   // a sharp snort through the nose, then the bounds going away
+      var e = hiss(d, t, 0.4, { filt: [['bandpass', [[0, 1500], [1, 700]], 1.1]], a: [[0, 0], [0.04, 1], [0.3, 0.5], [1, 0]], amp: 1.0 });
+      if (Math.random() < 0.6) e = hiss(d, t + 0.6, 0.35, { filt: [['bandpass', [[0, 1300], [1, 700]], 1.1]], a: [[0, 0], [0.05, 1], [0.3, 0.4], [1, 0]], amp: 0.6 });
+      var n = 4 + (Math.random() * 3 | 0); for (var i = 0; i < n; i++) { var p = t + 0.5 + i * 0.33, a = 0.9 * Math.pow(0.75, i); tonal(d, p, 0.12, { f: [[0, 95], [1, 55]], a: [[0, 0], [0.04, 1], [1, 0]], amp: a }); e = hiss(d, p, 0.06, { filt: [['highpass', 2000]], a: [[0, 1], [1, 0]], amp: a * 0.35 }); }
+      return e;
+    };
+    R.armadillo = function (t, d) {   // rooting and rustling in dry leaves, with a sniff now and then
+      var dur = rnd(1.4, 2.2), n = 25 + (Math.random() * 35 | 0), e = t;
+      for (var i = 0; i < n; i++) { var p = t + Math.pow(Math.random(), 0.8) * dur; e = Math.max(e, hiss(d, p, rnd(0.003, 0.012), { filt: [['highpass', rnd(1800, 3200)]], a: [[0, 1], [1, 0]], amp: 0.2 + 0.8 * Math.pow(Math.random(), 2) })); }
+      for (var s = 0; s < 3; s++) hiss(d, t + rnd(0, dur), 0.06, { buf: 'pink', filt: [['bandpass', 1200, 1]], a: [[0, 0], [0.3, 1], [1, 0]], amp: 0.3 });
+      return e;
+    };
+    R.splash = function (t, d) {   // a bass clearing the water and going back in
+      hiss(d, t, 0.35, { filt: [['lowpass', [[0, 4000], [1, 800]], 0.7]], a: [[0, 0], [0.03, 1], [0.4, 0.4], [1, 0]], amp: 1.0 });
+      tonal(d, t + 0.02, 0.12, { f: [[0, 260], [1, 140]], a: [[0, 0], [0.1, 1], [1, 0]], amp: 0.4 });
+      var e = t + 0.4; for (var i = 0; i < 7; i++) e = Math.max(e, tonal(d, t + rnd(0.1, 0.6), 0.03, { f: [[0, rnd(1300, 2600)], [1, rnd(2600, 3800)]], a: [[0, 0], [0.1, 1], [1, 0]], amp: rnd(0.08, 0.2) }));
+      return e;
+    };
+    R.plop = function (t, d) {   // something small going into still water
+      hiss(d, t, 0.09, { filt: [['lowpass', 1800, 0.7]], a: [[0, 0], [0.05, 1], [1, 0]], amp: 0.6 });
+      return tonal(d, t + 0.01, 0.09, { f: [[0, 300], [1, 720]], a: [[0, 0], [0.05, 1], [1, 0]], amp: 0.5 });
+    };
+    R.thunder = function (t, d, o) {   // near: a crack and a roll; far off: a long low grumble
+      var km = (o.km != null ? o.km : (o.dist || 1500) / 1000), e = t;
+      if (km < 1.3) e = hiss(d, t, 0.3, { filt: [['highpass', 900]], a: [[0, 0], [0.01, 1], [0.2, 0.3], [1, 0]], amp: 1.2 * (1 - km / 1.3) });
+      var dur = rnd(4, 8) * (0.7 + 0.3 * Math.min(2, km)), pts = [[0, 0], [0.03, 0.6]], u = 0.03;
+      while (u < 0.85) { u += rnd(0.06, 0.18); pts.push([Math.min(0.9, u), rnd(0.35, 1) * (1 - u * 0.75)]); }
+      pts.push([1, 0]);
+      return Math.max(e, hiss(d, t + (km < 1.3 ? 0.08 : 0), dur, { buf: 'brown', filt: [['lowpass', 150 + 900 * Math.exp(-km / 2.5), 0.7]], a: pts, jit: [9, 0.35], amp: 2.6 * Math.min(1.3, Math.pow(0.8 / Math.max(0.3, km), 0.8)) }));
+    };
+    N.R = R;
+
+    // play one call: N.call('owl', { dist: 40, pan: -0.3, when: 0 })
+    N.call = function (id, o) {
+      o = o || {}; if (!R[id]) return 0;
+      var rg = RANGE[id] || [10, 30], dist = o.dist != null ? o.dist : rnd(rg[0], rg[1]);
+      if (id === 'thunder') dist = 8;     // thunder carries its own distance (o.km)
+      if (userGain(id) <= 0 && !o.raw) return 0;
+      var d = chain({ id: id, dist: dist, pan: o.pan != null ? o.pan : rnd(-0.85, 0.85), gain: o.gain, raw: o.raw });
+      var t = ctx.currentTime + (o.when || 0) + 0.03;
+      var end = R[id](t, d, { dist: dist, pan: o.pan, gain: o.gain, km: o.km });
+      N.live.push({ id: id, end: end });
+      return end - ctx.currentTime;
+    };
+
+    // ---------------------------------------------------------------- the sounds that go on
+    function loop(kind) { var s = ctx.createBufferSource(); s.buffer = NB[kind]; s.loop = true; s.start(ctx.currentTime, Math.random() * 3); return s; }
+    function bq(type, f, Q) { var b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = Q == null ? 0.7 : Q; return b; }
+    function gn(v) { var g = ctx.createGain(); g.gain.value = v || 0; return g; }
+    function ramp(p, v, tau) { p.setTargetAtTime(v, ctx.currentTime, tau == null ? 0.4 : tau); }
+    var BEDS = {};
+    BEDS.creek = function (b) {   // babble in three bands that wander, little bubbles, and in the flood a deep rush
+      var L = chain({ id: 'creek', dist: 6, pan: -0.35, raw: true }), Rr = chain({ id: 'creek', dist: 6, pan: 0.35, raw: true });
+      b.mix = gn(0); b.mix.connect(L); var mR = gn(0); b.mix2 = mR; mR.connect(Rr);
+      var p = loop('pink'), w = loop('white'), br = loop('brown');
+      b.bands = [[bq('bandpass', 450, 0.8), 0.9, p, b.mix], [bq('bandpass', 1300, 1.1), 0.6, p, mR], [bq('bandpass', 700, 0.9), 0.6, p, mR], [bq('highpass', 3500), 0.12, w, b.mix]].map(function (q) { var g = gn(q[1]); q[2].connect(q[0]); q[0].connect(g); g.connect(q[3]); return { f: q[0], g: g, base: q[1], fc: q[0].frequency.value }; });
+      b.rush = gn(0); var lp = bq('lowpass', 320, 0.7); br.connect(lp); lp.connect(b.rush); b.rush.connect(b.mix); b.rush.connect(mR);
+      b.next = 0; b.bt = ctx.currentTime;
+      b.update = function () {
+        var now = ctx.currentTime, lv = b.lvl, flow = b.params.flow == null ? 0.3 : b.params.flow, ug = userGain('creek');
+        ramp(b.mix.gain, lv * ug * 0.55, 0.6); ramp(mR.gain, lv * ug * 0.55, 0.6); ramp(b.rush.gain, 1.6 * Math.max(0, flow - 0.4), 1);
+        if (now >= b.next) { b.next = now + rnd(0.25, 0.6); b.bands.forEach(function (q) { ramp(q.g.gain, q.base * rnd(0.55, 1.05) * (q.fc > 3000 ? 0.6 + flow : 1), 0.3); ramp(q.f.frequency, q.fc * rnd(0.85, 1.15) * (1 + 0.3 * flow), 0.4); }); }
+        if (lv * ug < 0.01) { b.bt = now; return; }
+        var rate = 6 + 26 * flow; if (b.bt < now) b.bt = now;
+        while (b.bt < now + 0.25) { b.bt += -Math.log(1 - Math.random()) / rate; var f0 = rnd(350, 1400) * (0.9 + 0.4 * flow); tonal(Math.random() < 0.5 ? b.mix : mR, b.bt, rnd(0.015, 0.05), { f: [[0, f0], [1, f0 * rnd(1.4, 2.4)]], a: [[0, 0], [0.08, 1], [1, 0]], amp: rnd(0.03, 0.14) }); }
+      };
+    };
+    BEDS.wind = function (b) {   // a soft wash that comes in gusts, and the leaves answering each gust
+      var c = chain({ id: 'wind', dist: 10, pan: 0, raw: true }); b.mix = gn(0); b.mix.connect(c);
+      var p = loop('pink'), w = loop('white');
+      b.bp = bq('bandpass', 700, 0.6); b.body = gn(0); p.connect(b.bp); b.bp.connect(b.body); b.body.connect(b.mix);
+      var hp = bq('highpass', 2600); b.leaves = gn(0); w.connect(hp); hp.connect(b.leaves); b.leaves.connect(b.mix);
+      b.next = 0; b.gust = 0.5;
+      b.update = function () {
+        var now = ctx.currentTime, s = b.params.strength == null ? 0.3 : b.params.strength;
+        ramp(b.mix.gain, b.lvl * userGain('wind'), 0.8);
+        if (now >= b.next) { b.next = now + rnd(0.8, 3); b.gust = clamp(rnd(0.3, 1.3) * (0.4 + 0.6 * s), 0.05, 1.4); var tau = rnd(0.5, 1.4); ramp(b.body.gain, (0.25 + 0.35 * s) * b.gust, tau); ramp(b.leaves.gain, 0.22 * Math.pow(b.gust, 1.6) * (0.3 + 0.5 * s), tau); ramp(b.bp.frequency, 450 + 700 * b.gust * (0.5 + 0.5 * s), tau); }
+      };
+    };
+    BEDS.rain = function (b) {   // the hiss of it, the roar on the ground, and drops close by on leaves
+      var c = chain({ id: 'rain', dist: 5, pan: 0, raw: true }); b.mix = gn(0); b.mix.connect(c);
+      var w = loop('white'), p = loop('pink'), f1 = bq('bandpass', 3200, 0.5), f2 = bq('lowpass', 900), g1 = gn(0.5), g2 = gn(0.7);
+      w.connect(f1); f1.connect(g1); g1.connect(b.mix); p.connect(f2); f2.connect(g2); g2.connect(b.mix); b.bt = ctx.currentTime;
+      b.update = function () {
+        var now = ctx.currentTime, it = b.params.intensity == null ? 1 : b.params.intensity, ug = userGain('rain');
+        ramp(b.mix.gain, b.lvl * ug * (0.3 + 0.7 * it), 0.8);
+        if (b.lvl * ug < 0.01) { b.bt = now; return; }
+        var rate = 20 + 90 * it; if (b.bt < now) b.bt = now;
+        while (b.bt < now + 0.25) { b.bt += -Math.log(1 - Math.random()) / rate; var big = Math.random() < 0.15; tonal(b.mix, b.bt, big ? 0.03 : rnd(0.006, 0.014), { f: big ? [[0, rnd(1200, 2400)], [1, rnd(900, 1600)]] : rnd(2500, 6000), a: [[0, 1], [1, 0]], amp: big ? rnd(0.05, 0.12) : rnd(0.02, 0.07) }); }
+      };
+    };
+    BEDS.falls = function (b) {   // the Dry Falls pouring: a deep rumble and a broad hiss
+      var c = chain({ id: 'falls', dist: 20, pan: 0.2, raw: true }); b.mix = gn(0); b.mix.connect(c);
+      var br = loop('brown'), w = loop('white'), f1 = bq('lowpass', 500), f2 = bq('bandpass', 1800, 0.4), g1 = gn(1.2), g2 = gn(0.35);
+      br.connect(f1); f1.connect(g1); g1.connect(b.mix); w.connect(f2); f2.connect(g2); g2.connect(b.mix);
+      b.update = function () { ramp(b.mix.gain, b.lvl * userGain('falls'), 0.8); };
+    };
+    BEDS.fire = function (b) {   // a low roar, a soft hiss, crackles, and now and then a pop
+      var c = chain({ id: 'fire', dist: 3, pan: -0.15, raw: true }); b.mix = gn(0); b.mix.connect(c);
+      var br = loop('brown'), w = loop('white'), f1 = bq('lowpass', 250), f2 = bq('bandpass', 2500, 0.7), g1 = gn(0.9), g2 = gn(0.05);
+      br.connect(f1); f1.connect(g1); g1.connect(b.mix); w.connect(f2); f2.connect(g2); g2.connect(b.mix); b.bt = ctx.currentTime;
+      b.update = function () {
+        var now = ctx.currentTime, ug = userGain('fire'); ramp(b.mix.gain, b.lvl * ug, 0.5);
+        if (b.lvl * ug < 0.01) { b.bt = now; return; }
+        if (b.bt < now) b.bt = now;
+        while (b.bt < now + 0.25) { b.bt += -Math.log(1 - Math.random()) / 9; if (Math.random() < 0.06) { tonal(b.mix, b.bt, 0.05, { f: rnd(700, 1400), a: [[0, 1], [1, 0]], amp: 0.25 }); hiss(b.mix, b.bt, 0.03, { filt: [['highpass', 1200]], a: [[0, 1], [1, 0]], amp: 0.8 }); } else hiss(b.mix, b.bt, rnd(0.004, 0.012), { filt: [['highpass', 1500]], a: [[0, 1], [1, 0]], amp: 0.15 + 0.6 * Math.pow(Math.random(), 3) }); }
+      };
+    };
+    BEDS.crickets = function (b) {   // a field of crickets, each at its own pitch and pace, some near, most farther off
+      b.bugs = []; for (var i = 0; i < 7; i++) {
+        var dist = i < 2 ? rnd(5, 12) : rnd(12, 45), c = chain({ id: 'crickets', dist: dist, pan: rnd(-0.9, 0.9), raw: true });
+        var os = ctx.createOscillator(), h = ctx.createOscillator(), g = gn(0), hg = gn(0.05); os.frequency.value = rnd(4300, 4900); h.frequency.value = os.frequency.value * 2;
+        os.connect(g); h.connect(hg); hg.connect(g); var mix = gn(0); g.connect(mix); mix.connect(c); os.start(); h.start();
+        b.bugs.push({ g: g, mix: mix, per: rnd(0.38, 0.62), next: ctx.currentTime + rnd(0, 0.6), rest: 0, on: i < 4 });
+      }
+      b.update = function () {
+        var now = ctx.currentTime, dens = b.params.density == null ? 1 : b.params.density, ug = userGain('crickets'), lv = b.lvl * ug;
+        b.bugs.forEach(function (k, i) {
+          var want = i < Math.round(2 + 5 * dens); ramp(k.mix.gain, want ? lv * 0.5 : 0, 0.8);
+          if (lv < 0.01 || !want) { k.next = Math.max(k.next, now); return; }
+          while (k.next < now + 0.3) {
+            if (k.next < now) k.next = now;
+            if (Math.random() < 0.02) { k.next += rnd(2, 7); continue; }   // a cricket stops a while
+            for (var q = 0; q < 3; q++) { var p = k.next + q * 0.028; k.g.gain.setValueAtTime(0, p); k.g.gain.linearRampToValueAtTime(1, p + 0.003); k.g.gain.setValueAtTime(1, p + 0.012); k.g.gain.linearRampToValueAtTime(0, p + 0.015); }
+            k.next += k.per * rnd(0.97, 1.03);
+          }
+        });
+      };
+    };
+    BEDS.katydids = function (b) {   // two or three in the trees, calling back and forth: "ka-ty-did", "ka-ty"
+      b.bugs = []; for (var i = 0; i < 3; i++) {
+        var c = chain({ id: 'katydids', dist: rnd(15, 35), pan: [-0.7, 0.6, 0.05][i], raw: true }), s = loop('white'), f = bq('bandpass', rnd(5500, 7800), 3), g = gn(0), mix = gn(0);
+        s.connect(f); f.connect(g); g.connect(mix); mix.connect(c); b.bugs.push({ g: g, mix: mix, next: ctx.currentTime + 0.3 + i * 0.45, per: rnd(1.1, 1.5) });
+      }
+      b.update = function () {
+        var now = ctx.currentTime, lv = b.lvl * userGain('katydids');
+        b.bugs.forEach(function (k, i) {
+          ramp(k.mix.gain, i < 2 || (b.params.density || 0.6) > 0.7 ? lv * 1.2 : 0, 0.8);
+          if (lv < 0.01) { k.next = Math.max(k.next, now); return; }
+          while (k.next < now + 0.4) {
+            if (k.next < now) k.next = now;
+            var rasps = Math.random() < 0.6 ? 3 : 2;
+            for (var r = 0; r < rasps; r++) for (var q = 0; q < 7; q++) { var p = k.next + r * 0.14 + q * 0.011; k.g.gain.setValueAtTime(0, p); k.g.gain.linearRampToValueAtTime(1, p + 0.002); k.g.gain.linearRampToValueAtTime(0, p + 0.007); }
+            k.next += k.per * rnd(0.95, 1.08);
+          }
+        });
+      };
+    };
+    N.bed = function (id) {
+      if (N.beds[id]) return N.beds[id];
+      var b = { id: id, lvl: 0, params: {} }; BEDS[id](b);
+      b.set = function (lvl, params) { b.lvl = Math.max(0, lvl || 0); if (params) for (var k in params) b.params[k] = params[k]; b.update(); return b; };
+      N.beds[id] = b; return b;
+    };
+    N.tick = function () { for (var k in N.beds) N.beds[k].update(); var now = ctx.currentTime; N.live = N.live.filter(function (q) { return q.end > now; }); };
+    N.stopAll = function () { for (var k in N.beds) N.beds[k].set(0); };
+
+    // ---------------------------------------------------------------- the valley left to itself
+    // state: { hour, storm (0 to 1), flood (0 to 1), water (m to the nearest water), pond (m to the stock pond), falls (m to the Dry Falls,
+    //          when they are running), fire (0 to 1), quiet (0 to 1: how much to hush everything, e.g. under a poem), wet (0 to 1: just after rain) }
+    // rates are calls per minute
+    function hourParts(h) {
+      return {
+        dawn: h > 5.2 && h < 9 ? Math.min(1, (h - 5.2) / 0.6) * Math.min(1, (9 - h) / 1.2) : 0,
+        day: h >= 8 && h < 18 ? Math.min(1, (h - 8) / 1) * Math.min(1, (18 - h) / 1) : 0,
+        dusk: h > 17.3 && h < 21.2 ? Math.min(1, (h - 17.3) / 0.8) * Math.min(1, (21.2 - h) / 0.8) : 0,
+        night: h >= 20.4 || h < 5.6 ? 1 : 0,
+        hot: h > 10.5 && h < 18.5 ? Math.min(1, (h - 10.5) / 1.5) * Math.min(1, (18.5 - h) / 1) : 0
+      };
+    }
+    var RATES = {
+      cardinal: function (p) { return 2.6 * p.dawn + 1.1 * p.day + 0.8 * p.dusk; },
+      wren: function (p) { return 2.0 * p.dawn + 0.9 * p.day + 0.6 * p.dusk; },
+      chickadee: function (p) { return 1.4 * p.dawn + 0.9 * p.day + 0.4 * p.dusk; },
+      dove: function (p) { return 1.2 * p.dawn + 0.6 * p.day + 1.0 * p.dusk; },
+      swallows: function (p, s) { return 0.45 * p.day * (s.water < 40 ? 1 : 0.4); },
+      roadrunner: function (p) { return 0.15 * (p.dawn + p.day); },
+      teal: function (p, s) { return (s.pond < 45 || s.spring < 30 ? 0.8 : 0) * (p.dawn + p.day * 0.6 + p.dusk * 0.5); },
+      heron: function (p, s) { return s.water < 30 ? 0.08 * (p.dawn + p.day) : 0; },
+      hawk: function (p) { return 0.07 * p.day; },
+      cicada: function (p) { return 3.2 * p.hot; },
+      cricketfrog: function (p, s) { return s.water < 30 ? 0.5 * p.day + 1.6 * p.dusk + 0.9 * p.night : 0; },
+      treefrog: function (p, s) { return (s.water < 50 ? 1 : 0.35) * (1.2 * p.dusk + 1.0 * p.night) * (1 + 1.5 * (s.wet || 0)); },
+      leopard: function (p, s) { return s.water < 18 ? 0.6 * (p.day + p.dawn) : 0; },
+      bullfrog: function (p, s) { return s.pond < 60 ? 0.5 * p.dusk + 0.9 * p.night : 0; },
+      owl: function (p) { return 0.15 * p.dusk + 0.35 * p.night; },
+      chuck: function (p, s) { var h = s.hour; return (h > 20.3 && h < 23.6) || (h > 3.8 && h < 5.6) ? 0.3 : 0; },
+      coyote: function (p) { return 0.06 * p.night; }
+    };
+    var GROUP = { cardinal: 'bird', wren: 'bird', chickadee: 'bird', dove: 'bird', swallows: 'bird', roadrunner: 'bird', teal: 'bird', heron: 'bird', hawk: 'bird', owl: 'night', chuck: 'night', coyote: 'night', cricketfrog: 'frog', treefrog: 'frog', leopard: 'frog', bullfrog: 'frog', cicada: 'bug' };
+    var MAXAT = { bird: 2, night: 1, frog: 2, bug: 2 };
+    var amb = { t: {}, until: {}, state: null };
+    amb.update = function (dt, s) {
+      s = s || {}; amb.state = s;
+      var h = ((s.hour == null ? 12 : s.hour) % 24 + 24) % 24, p = hourParts(h), st = s.storm || 0, calm = 1 - Math.min(1, st * 1.5), q = 1 - (s.quiet || 0) * 0.7;
+      var water = s.water == null ? 30 : s.water;
+      N.bed('creek').set(q * (0.05 + 0.95 * Math.pow(clamp(1 - water / 26, 0, 1), 1.5)), { flow: Math.max(s.flood || 0, 0.25 + 0.2 * st) });
+      N.bed('wind').set(q * (0.5 + 0.5 * st) * (s.cave ? 0.3 : 1), { strength: Math.max(st, 0.15 + 0.15 * p.dusk + 0.1 * p.day - 0.05 * p.night) });
+      N.bed('rain').set(st > 0.02 ? Math.min(1, st * 1.2) : 0, { intensity: st });
+      N.bed('falls').set(s.falls != null && s.falls < 120 ? q * Math.min(1, 20 / Math.max(10, s.falls)) * (s.fallsOn == null ? 1 : s.fallsOn) : 0);
+      N.bed('fire').set(s.fire || 0);
+      N.bed('crickets').set(q * calm * Math.max(p.night, p.dusk * 0.7) * (s.cave ? 0.25 : 1), { density: 0.4 + 0.6 * p.night });
+      N.bed('katydids').set(q * calm * (h >= 20.8 || h < 4.6 ? 1 : 0) * (s.cave ? 0.2 : 1), { density: 0.6 });
+      N.tick();
+      if (s.cave || s.quiet >= 1) return;
+      var now = ctx.currentTime, busy = {};
+      N.live.forEach(function (c) { var g = GROUP[c.id]; if (g) busy[g] = (busy[g] || 0) + 1; });
+      for (var id in RATES) {
+        var r = RATES[id](p, s) * calm * q; if (r <= 0) { amb.t[id] = null; continue; }
+        if (amb.t[id] == null) amb.t[id] = now + -Math.log(1 - Math.random()) * 60 / r * 0.5;
+        if (now < amb.t[id]) continue;
+        amb.t[id] = now + -Math.log(1 - Math.random()) * 60 / r;
+        var g = GROUP[id]; if (g && (busy[g] || 0) >= MAXAT[g]) continue;   // keep it calm: not too many at once
+        N.call(id); if (g) busy[g] = (busy[g] || 0) + 1;
+      }
+    };
+    N.amb = amb;
+
+    // ---------------------------------------------------------------- the old sounds, exactly as the game made them before Nov 19, for comparing
+    function oTone(freq, t0, dur, vol, type, pan) { var o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + t0; o.type = type || 'sine'; o.frequency.value = freq; g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + dur); o.connect(g); if (pan != null && ctx.createStereoPanner) { var sp = ctx.createStereoPanner(); sp.pan.value = pan; g.connect(sp); sp.connect(legacyOut); } else g.connect(legacyOut); o.start(t); o.stop(t + dur + 0.05); }
+    function oNoise(dur, freq, vol) { var n = Math.round(ctx.sampleRate * dur), b = ctx.createBuffer(1, n, ctx.sampleRate), d = b.getChannelData(0); for (var i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 2); var s = ctx.createBufferSource(); s.buffer = b; var f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = freq; var g = ctx.createGain(); g.gain.value = vol; s.connect(f); f.connect(g); g.connect(legacyOut); s.start(); }
+    function sweep(f0, f1, t0, dur, vol, pan, type) { var o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + t0; o.type = type || 'sine'; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + Math.min(0.03, dur * 0.3)); g.gain.exponentialRampToValueAtTime(0.0001, t + dur); o.connect(g); if (ctx.createStereoPanner) { var sp = ctx.createStereoPanner(); sp.pan.value = pan || 0; g.connect(sp); sp.connect(legacyOut); } else g.connect(legacyOut); o.start(t); o.stop(t + dur + 0.05); }
+    var OLD = {
+      cardinal: function (v, p) { var n = 3 + (Math.random() * 3 | 0); for (var i = 0; i < n; i++) sweep(4200, 2100, i * 0.32, 0.24, v, p); return n * 0.32; },
+      wren: function (v, p) { for (var i = 0; i < 3; i++) { sweep(3400, 4100, i * 0.42, 0.11, v, p); sweep(4300, 3000, i * 0.42 + 0.13, 0.13, v, p); sweep(2900, 3300, i * 0.42 + 0.27, 0.1, v * 0.8, p); } return 1.3; },
+      chickadee: function (v, p) { sweep(3950, 3900, 0, 0.32, v, p); sweep(3450, 3400, 0.4, 0.38, v * 0.9, p); return 0.8; },
+      dove: function (v, p) { sweep(520, 600, 0, 0.42, v, p, 'triangle'); sweep(620, 540, 0.5, 0.5, v * 1.1, p, 'triangle'); [1.25, 1.85, 2.45].forEach(function (d) { sweep(540, 500, d, 0.45, v * 0.9, p, 'triangle'); }); return 2.9; },
+      crickets: function (v, p) { for (var i = 0; i < 4; i++) for (var q = 0; q < 3; q++) sweep(4600, 4600, i * 0.55 + q * 0.045, 0.03, v, p, 'square'); return 2.2; },
+      treefrog: function (v, p) { for (var i = 0; i < 2; i++) sweep(1700, 1500, i * 0.7, 0.18, v, p, 'sawtooth'); return 0.9; },
+      owl: function () { var v = 0.05 * Math.max(0.25, 1 - 20 / 30); [[0, 0.3], [0.45, 0.22], [0.75, 0.55], [1.5, 0.35], [2.0, 0.35]].forEach(function (q) { sweep(330, 300, q[0], q[1], v, 0.3, 'triangle'); }); return 2.4; },
+      thunder: function () { oNoise(2.2, 160, 0.5); oNoise(0.5, 700, 0.12); return 2.2; }
+    };
+    // the old creek and rain went on and on: these play 8 seconds of each, at the levels the game used
+    function oldBed(kind) {
+      var len = ctx.sampleRate * 3, buf = ctx.createBuffer(1, len, ctx.sampleRate), d = buf.getChannelData(0), last = 0;
+      for (var i = 0; i < len; i++) { var wv = Math.random() * 2 - 1; if (kind === 'creek') { last = (last + 0.02 * wv) / 1.02; d[i] = last * 3.5; } else d[i] = wv; }
+      var s = ctx.createBufferSource(); s.buffer = buf; s.loop = true; var f = ctx.createBiquadFilter();
+      if (kind === 'creek') { f.type = 'bandpass'; f.frequency.value = 900; f.Q.value = 0.6; } else { f.type = 'lowpass'; f.frequency.value = 2200; }
+      var g = ctx.createGain(), t = ctx.currentTime, v = kind === 'creek' ? 0.02 + 0.07 * 0.6 * 0.6 : 0.16;
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(v, t + 0.5); g.gain.setValueAtTime(v, t + 7.5); g.gain.linearRampToValueAtTime(0, t + 8);
+      s.connect(f); f.connect(g); g.connect(legacyOut); s.start(t); s.stop(t + 8.1); return 8;
+    }
+    N.legacy = function (id) {
+      var v = 0.012 + Math.random() * 0.01, p = Math.random() * 1.6 - 0.8;
+      if (id === 'creek' || id === 'rain') return oldBed(id);
+      if (id === 'crickets') return OLD.crickets(v * 0.45, p);
+      if (id === 'treefrog') return OLD.treefrog(v * 0.5, p);
+      if (id === 'dove') return OLD.dove(v * 1.3, p);
+      return OLD[id] ? OLD[id](v, p) : 0;
+    };
+    N.hasLegacy = function (id) { return id === 'creek' || id === 'rain' || !!OLD[id]; };
+
+    // the board's settings, as a short line of text Chris can send back ("owl 80, crickets 120, coyote on")
+    N.settingsText = function () {
+      var parts = [];
+      META.forEach(function (m) { var u = N.user[m.id]; if (!u) return; var on = u.on == null ? !m.off : u.on, g = Math.round((u.gain == null ? 1 : u.gain) * 100); if (on !== !m.off) parts.push(m.id + ' ' + (on ? 'on' : 'off')); if (on && g !== 100) parts.push(m.id + ' ' + g); });
+      return 'WWB sounds: ' + (parts.length ? parts.join(', ') : 'all as they are');
+    };
+    return N;
+  }
+
+  global.PKNature = { make: make, META: META, LEVEL: LEVEL, RANGE: RANGE };
+})(typeof window !== 'undefined' ? window : this);
+
+</script>
 <script>
 {
 /* ================= sizes =================
@@ -62,7 +638,6 @@ const renderer=new THREE.WebGLRenderer({canvas:cv,antialias:true});
 renderer.setPixelRatio(Math.min(devicePixelRatio||1,2));
 renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
 const scene=new THREE.Scene();
-scene.fog=new THREE.Fog(0xc9e2f2,24,47);
 const camera=new THREE.PerspectiveCamera(60,1,.05,200);
 const hemi=new THREE.HemisphereLight(0xcfe6ff,0x6b5a45,.62);scene.add(hemi);
 const sun=new THREE.DirectionalLight(0xfff2dd,1.1);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);
@@ -71,15 +646,55 @@ Object.assign(sun.shadow.camera,{left:-30,right:30,top:30,bottom:-30,near:1,far:
 scene.add(sun,sun.target);
 const SUND=new THREE.Vector3(.55,.9,.35).normalize();
 
-const sky=document.createElement('canvas');sky.width=4;sky.height=256;
-const sx=sky.getContext('2d'),skyTex=new THREE.CanvasTexture(sky);scene.background=skyTex;
-function drawSky(rain){
-  const top=rain?'#5b6878':'#4a86d6',hor=rain?'#aab5c0':'#c9e2f2';
-  const g=sx.createLinearGradient(0,0,0,256);g.addColorStop(0,top);g.addColorStop(.55,hor);g.addColorStop(1,hor);
-  sx.fillStyle=g;sx.fillRect(0,0,4,256);skyTex.needsUpdate=true;
-  scene.fog.color.set(hor);sun.intensity=rain?.55:1.1;hemi.intensity=rain?.75:.62;
+/* ================= shared settings every special material reads ================= */
+const U={time:{value:0},wob:{value:0},snap:{value:new THREE.Vector2(320,240)},wetTex:{value:null},wetO:{value:new THREE.Vector2()},wetS:{value:TILE*WT},
+  rainWet:{value:0},wind:{value:1},foxWet:{value:0},glint:{value:1},skyHor:{value:new THREE.Color()},viewH:{value:800},fovK:{value:1}};
+const NOISE_GLSL=`float h21(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+float vn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h21(i),h21(i+vec2(1.,0.)),f.x),mix(h21(i+vec2(0.,1.)),h21(i+vec2(1.,1.)),f.x),f.y);}`;
+/* patch: adds wind sway, wet ground, wet fur, moving water and the PS1 wobble to the normal materials */
+function patch(mat,kind){
+  mat.customProgramCacheKey=()=>'cw-'+kind;
+  mat.onBeforeCompile=sh=>{
+    Object.assign(sh.uniforms,{uTime:U.time,uWob:U.wob,uSnap:U.snap,uWetTex:U.wetTex,uWetO:U.wetO,uWetS:U.wetS,uRainWet:U.rainWet,uWind:U.wind,uFoxWet:U.foxWet,uGlint:U.glint,uSkyHor:U.skyHor});
+    let vs=sh.vertexShader,fs=sh.fragmentShader;
+    vs='uniform float uTime,uWob,uWind;uniform vec2 uSnap;varying vec3 vWP;\n'+(kind==='terrain'?'attribute float sway;\n':'')+(kind==='water'?'attribute vec2 flow;attribute float foam;varying vec2 vFlow;varying float vFoam;\n':'')+vs;
+    let pre='';
+    if(kind==='hull')pre='transformed+=normal*0.32;';
+    if(kind==='terrain')pre='if(sway>.5){vec4 wq=modelMatrix*vec4(transformed,1.);float a=uTime*1.7+wq.x*.45+wq.z*.33+wq.y*.25;transformed.x+=sin(a)*.12*uWind;transformed.z+=cos(a*1.3)*.08*uWind;}';
+    vs=vs.replace('#include <begin_vertex>','#include <begin_vertex>\n'+pre);
+    vs=vs.replace('#include <project_vertex>','#include <project_vertex>\nvWP=(modelMatrix*vec4(transformed,1.)).xyz;\nif(uWob>.5){vec4 q=gl_Position;q.xy=floor(q.xy/q.w*uSnap*.5+.5)/(uSnap*.5)*q.w;gl_Position=q;}'+(kind==='water'?'\nvFlow=flow;vFoam=foam;':''));
+    fs='uniform float uTime,uRainWet,uFoxWet,uGlint,uWetS;uniform vec2 uWetO;uniform sampler2D uWetTex;uniform vec3 uSkyHor;varying vec3 vWP;\n'+(kind==='water'?'varying vec2 vFlow;varying float vFoam;\n':'')+NOISE_GLSL+'\n'+fs;
+    if(kind==='terrain')fs=fs.replace('#include <color_fragment>','#include <color_fragment>\n{float wv=texture2D(uWetTex,(vWP.xz-uWetO)/uWetS).r*255.;float wet=0.;if(wv>.5){float wh=(wv-1.)/'+S+'.0+.5;wet=1.-smoothstep(wh+.15,wh+.8,vWP.y);}wet=max(wet,uRainWet);diffuseColor.rgb*=1.-.3*wet;}');
+    if(kind==='fox'||kind==='cel')fs=fs.replace('#include <color_fragment>','#include <color_fragment>\ndiffuseColor.rgb*=1.-.38*uFoxWet;');
+    if(kind==='water'){
+      fs=fs.replace('#include <color_fragment>',`#include <color_fragment>
+{float n1=vn(vWP.xz*2.2-vFlow*uTime*1.6),n2=vn(vWP.xz*5.3+vec2(uTime*.3,-uTime*.2)-vFlow*uTime*2.4);
+diffuseColor.rgb*=.86+.28*n1;float fo=clamp(vFoam*(.55+.7*n2),0.,1.);diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.92,.95,.96),fo);diffuseColor.a=mix(diffuseColor.a,.95,fo);}`);
+      fs=fs.replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
+{float fr=pow(1.-max(dot(normalize(vViewPosition),normal),0.),3.);diffuseColor.rgb=mix(diffuseColor.rgb,uSkyHor,fr*.55);
+float g=step(.955,vn(vWP.xz*9.+vec2(uTime*.9,-uTime*.6)-vFlow*uTime*3.))*step(.5,vn(vWP.xz*3.1+uTime*.5));totalEmissiveRadiance+=vec3(g*uGlint*1.4);}`);
+    }
+    sh.vertexShader=vs;sh.fragmentShader=fs;
+  };
 }
-drawSky(false);
+
+/* ================= the sky: a dome with the sun, moon, stars and drifting clouds ================= */
+const skyU={top:{value:new THREE.Color()},hor:{value:new THREE.Color()},sunDir:{value:new THREE.Vector3(0,1,0)},sunCol:{value:new THREE.Color()},
+  moonDir:{value:new THREE.Vector3(0,-1,0)},stars:{value:0},cloud:{value:new THREE.Color()},rainK:{value:0},uTime:U.time};
+const skyMat=new THREE.ShaderMaterial({uniforms:skyU,side:THREE.BackSide,depthWrite:false,
+  vertexShader:'varying vec3 vDir;void main(){vDir=position;vec4 p=projectionMatrix*modelViewMatrix*vec4(position,1.);gl_Position=p.xyww;}',
+  fragmentShader:`varying vec3 vDir;uniform vec3 top,hor,sunDir,sunCol,moonDir,cloud;uniform float stars,uTime,rainK;
+${NOISE_GLSL}
+void main(){vec3 d=normalize(vDir);float e=d.y;
+  vec3 c=mix(hor,top,smoothstep(-.02,.55,e));if(e<0.)c=hor*.92;
+  float up=step(-.03,e),sd=max(dot(d,sunDir),0.);
+  c+=sunCol*(pow(sd,10.)*.32+pow(sd,80.)*.45)*up*(1.-rainK*.8);c=mix(c,sunCol*1.3+.25,step(.9993,sd)*up*(1.-rainK));
+  c=mix(c,vec3(.86,.9,1.),step(.9993,dot(d,moonDir))*stars*up);
+  if(e>0.){vec2 g=floor(d.xz/(d.y+.25)*230.);float s=step(.996,h21(g))*(.6+.4*sin(uTime*3.+h21(g+3.)*40.));c+=vec3(s)*stars*smoothstep(0.,.2,e)*(1.-rainK);}
+  if(e>0.){vec2 q=d.xz/(d.y+.12)*1.6+vec2(uTime*.012,uTime*.005);float n=vn(q)*.6+vn(q*2.3)*.3+vn(q*5.1)*.1;
+    float k=smoothstep(.55-.3*rainK,.78-.2*rainK,n)*smoothstep(0.,.15,e);c=mix(c,cloud,k*.85);}
+  gl_FragColor=vec4(c,1.);}`});
+const skyDome=new THREE.Mesh(new THREE.SphereGeometry(150,32,16),skyMat);skyDome.frustumCulled=false;skyDome.renderOrder=-1;scene.add(skyDome);
 
 /* ================= helpers ================= */
 function mulberry(a){return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
@@ -99,7 +714,7 @@ const nz=noise2(mulberry(SEED));
 
 /* ================= mesher: only faces touching air; blocks outside the loaded area count as solid ================= */
 const AX=[0,0,1,1,2,2],SG=[-1,1,-1,1,-1,1],UA=[1,2,0],VA=[2,0,1],CP=[0,0,1,0,1,1,0,1],CN=[0,0,0,1,1,1,1,0],AOF=[.55,.72,.87,1];
-function meshRegion(g,GX,GY,GZ,x0,x1,z0,z1,yMax,colorFn,edgeSolid){
+function meshRegion(g,GX,GY,GZ,x0,x1,z0,z1,yMax,colorFn,edgeSolid,swayFn){
   let cap=4096,rec=new Uint32Array(cap),rd=new Uint8Array(cap),nf=0;
   const add=(i,d)=>{if(nf===cap){cap*=2;const a=new Uint32Array(cap);a.set(rec);rec=a;const b=new Uint8Array(cap);b.set(rd);rd=b}rec[nf]=i;rd[nf++]=d};
   const SZ=GX*GY,yT=Math.min(yMax,GY-1),E=!edgeSolid;
@@ -116,13 +731,14 @@ function meshRegion(g,GX,GY,GZ,x0,x1,z0,z1,yMax,colorFn,edgeSolid){
     }
   }
   if(!nf)return null;
-  const pos=new Int16Array(nf*12),nor=new Int8Array(nf*12),col=new Uint8Array(nf*12),idx=new Uint32Array(nf*6);
+  const pos=new Int16Array(nf*12),nor=new Int8Array(nf*12),col=new Uint8Array(nf*12),idx=new Uint32Array(nf*6),sw=swayFn?new Uint8Array(nf*4):null;
   const sol=(x,y,z)=>(x<0||x>=GX||z<0||z>=GZ||y<0||y>=GY)?0:(g[(z*GX+x)*GY+y]?1:0);
   const q=[0,0,0],w=[0,0,0],c=[0,0,0],ao=[0,0,0,0];
   for(let f=0;f<nf;f++){
     const i=rec[f],d=rd[f],ci=(i/GY)|0,y=i-ci*GY,z=(ci/GX)|0,x=ci-z*GX;
     const a=AX[d],s=SG[d],u=UA[a],v=VA[a],cs=s>0?CP:CN;
     colorFn(g[i],x,y,z,c);
+    if(sw){const v=swayFn(g[i]);sw[f*4]=sw[f*4+1]=sw[f*4+2]=sw[f*4+3]=v}
     for(let k=0;k<4;k++){
       const cu=cs[k*2],cvv=cs[k*2+1],du=cu?1:-1,dv=cvv?1:-1;
       q[0]=x;q[1]=y;q[2]=z;q[a]+=s;
@@ -143,6 +759,7 @@ function meshRegion(g,GX,GY,GZ,x0,x1,z0,z1,yMax,colorFn,edgeSolid){
   geo.setAttribute('normal',new THREE.BufferAttribute(nor,3,true));
   geo.setAttribute('color',new THREE.BufferAttribute(col,3,true));
   geo.setIndex(new THREE.BufferAttribute(idx,1));
+  if(sw)geo.setAttribute('sway',new THREE.BufferAttribute(sw,1));
   geo.computeBoundingSphere();
   return{geo,faces:nf};
 }
@@ -153,8 +770,9 @@ const TP=hexes([0,0x6aa84f,0x7a5638,0xd9c48c,0x9a9188,0x77736e,0x3b3735,0x6b4a2f
 const GA=hexes([0x5a9443]),GB=hexes([0x86b552]);
 const ER=[0,.55,.6,1,.4,.04,0,.05,.5,.5],LOOSE=[0,0,0,1,1,0,0,0,0,0];
 const NAMES=['','dirt','dirt','sand','gravel','stone','','wood','',''];
-const voxMat=new THREE.MeshStandardMaterial({roughness:.95,metalness:0,vertexColors:true});
-const waterMat=new THREE.MeshStandardMaterial({vertexColors:true,transparent:true,opacity:.8,roughness:.12,metalness:.1,depthWrite:false});
+const voxMat=new THREE.MeshStandardMaterial({roughness:.95,metalness:0,vertexColors:true});patch(voxMat,'terrain');
+const foxVoxMat=new THREE.MeshStandardMaterial({roughness:.95,metalness:0,vertexColors:true});patch(foxVoxMat,'fox');
+const waterMat=new THREE.MeshStandardMaterial({vertexColors:true,transparent:true,opacity:.8,roughness:.12,metalness:.1,depthWrite:false});patch(waterMat,'water');
 
 /* ================= the recipe for the endless land =================
    Creeks run north to south every 112 m. Each creek is made of 288 m runs:
@@ -361,7 +979,7 @@ const terrain=new THREE.Group();scene.add(terrain);
 function remesh(ci){
   const cx=ci%NCX,cz=(ci/NCX)|0,x0=cx*CS,z0=cz*CS,key=((oz/CS)+cz)+','+((ox/CS)+cx);
   let ym=0;for(let z=z0;z<z0+CS;z++)for(let x=x0;x<x0+CS;x++){const t=colTop[z*NX+x];if(t>ym)ym=t}
-  const r=meshRegion(mat,NX,NY,NZ,x0,x0+CS,z0,z0+CS,ym+1,tcol,true);
+  const r=meshRegion(mat,NX,NY,NZ,x0,x0+CS,z0,z0+CS,ym+1,tcol,true,m=>m===8||m===9?1:0);
   const old=chunks.get(key);if(old){terrain.remove(old);old.geometry.dispose();chunks.delete(key)}
   chunkFaces.set(key,0);
   if(r){const m=new THREE.Mesh(r.geo,voxMat);m.scale.setScalar(1/S);m.position.set((ox+x0)/S,0,(oz+z0)/S);
@@ -455,26 +1073,29 @@ function tick(){
 }
 
 /* ---- water drawing: one mesh, rebuilt ten times a second ---- */
-let wCap=0,wGeo=null,wPos,wNor,wCol,waterFaces=0,wf=0;
+let wCap=0,wGeo=null,wPos,wNor,wCol,wFlow,wFoam,waterFaces=0,wf=0;
 const waterMesh=new THREE.Mesh(new THREE.BufferGeometry(),waterMat);
 waterMesh.frustumCulled=false;waterMesh.receiveShadow=true;waterMesh.renderOrder=2;scene.add(waterMesh);
 function ensureW(n){
   if(n<=wCap)return;
-  const oP=wPos,oN=wNor,oC=wCol;
+  const oP=wPos,oN=wNor,oC=wCol,oF=wFlow,oO=wFoam;
   wCap=Math.max(8192,n*1.5|0);
-  wPos=new Float32Array(wCap*12);wNor=new Int8Array(wCap*12);wCol=new Uint8Array(wCap*12);
-  if(oP){wPos.set(oP);wNor.set(oN);wCol.set(oC)}
+  wPos=new Float32Array(wCap*12);wNor=new Int8Array(wCap*12);wCol=new Uint8Array(wCap*12);wFlow=new Int8Array(wCap*8);wFoam=new Uint8Array(wCap*4);
+  if(oP){wPos.set(oP);wNor.set(oN);wCol.set(oC);wFlow.set(oF);wFoam.set(oO)}
   const ix=new Uint32Array(wCap*6);for(let f=0;f<wCap;f++){const b=f*4,o=f*6;ix[o]=b;ix[o+1]=b+1;ix[o+2]=b+2;ix[o+3]=b;ix[o+4]=b+2;ix[o+5]=b+3}
   if(wGeo)wGeo.dispose();
   wGeo=new THREE.BufferGeometry();
   wGeo.setAttribute('position',new THREE.BufferAttribute(wPos,3).setUsage(THREE.DynamicDrawUsage));
   wGeo.setAttribute('normal',new THREE.BufferAttribute(wNor,3,true).setUsage(THREE.DynamicDrawUsage));
   wGeo.setAttribute('color',new THREE.BufferAttribute(wCol,3,true).setUsage(THREE.DynamicDrawUsage));
+  wGeo.setAttribute('flow',new THREE.BufferAttribute(wFlow,2,true).setUsage(THREE.DynamicDrawUsage));
+  wGeo.setAttribute('foam',new THREE.BufferAttribute(wFoam,1,true).setUsage(THREE.DynamicDrawUsage));
   wGeo.setIndex(new THREE.BufferAttribute(ix,1));
   waterMesh.geometry=wGeo;
 }
 const QV=[[[0,0,0],[0,0,1],[0,1,1],[0,1,0]],[[1,0,0],[1,1,0],[1,1,1],[1,0,1]],null,null,[[0,0,0],[0,1,0],[1,1,0],[1,0,0]],[[0,0,1],[1,0,1],[1,1,1],[0,1,1]]];
 const TOPQ=[[0,0],[0,1],[1,1],[1,0]],SIDE=[[-1,0,0],[1,0,1],[0,-1,4],[0,1,5]];
+let eFx=0,eFz=0,eFo=0;
 function emitW(x,y0,y1,z,d,cr,cg,cb){
   if(wf>=wCap)ensureW(wCap*2);
   const b=wf*12;
@@ -482,7 +1103,7 @@ function emitW(x,y0,y1,z,d,cr,cg,cb){
   else{const P=QV[d],a=AX[d],s=SG[d];
     for(let k=0;k<4;k++){wPos[b+k*3]=x+P[k][0];wPos[b+k*3+1]=P[k][1]?y1:y0;wPos[b+k*3+2]=z+P[k][2];
       wNor[b+k*3]=a===0?127*s:0;wNor[b+k*3+1]=0;wNor[b+k*3+2]=a===2?127*s:0}}
-  for(let k=0;k<4;k++){wCol[b+k*3]=cr;wCol[b+k*3+1]=cg;wCol[b+k*3+2]=cb}
+  for(let k=0;k<4;k++){wCol[b+k*3]=cr;wCol[b+k*3+1]=cg;wCol[b+k*3+2]=cb;wFlow[wf*8+k*2]=eFx;wFlow[wf*8+k*2+1]=eFz;wFoam[wf*4+k]=eFo}
   wf++;
 }
 function rebuildWater(){
@@ -492,6 +1113,11 @@ function rebuildWater(){
     const col=(i/NY)|0,y=i-col*NY,z=(col/NX)|0,x=col-z*NX,h=Math.min(1,w);
     const tb=Math.min(1,sed[i]/(w+.02)*4);
     const cr=(63+77*tb)|0,cg=(140-30*tb)|0,cb=(198-128*tb)|0;
+    {let fx=0,fz=0;const s0=y+h;
+      for(const[dx,dz]of SIDE){const xx=x+dx,zz=z+dz;if(xx<0||zz<0||xx>=NX||zz>=NZ)continue;const j=idx(xx,y,zz);if(mat[j])continue;
+        const wn=water[j],sn=wn>.03?y+Math.min(1,wn):(y>0&&!mat[j-1]?y-.5:y),dd=s0-sn;if(dd>0){fx+=dx*dd;fz+=dz*dd}}
+      const fl=Math.hypot(fx,fz),sc=fl>1?1/fl:1;eFx=Math.round(fx*sc*127);eFz=Math.round(fz*sc*127);
+      const falling=y>0&&!mat[i-1]&&water[i-1]<.9;eFo=falling?255:Math.round(Math.min(1,Math.max(0,fl-.35)*1.2)*255);}
     if(y===NY-1||(!mat[i+1]&&water[i+1]<.03))emitW(x,y,y+h,z,3,cr,cg,cb);
     for(const[dx,dz,d]of SIDE){
       const xx=x+dx,zz=z+dz;if(xx<0||zz<0||xx>=NX||zz>=NZ)continue;
@@ -501,6 +1127,7 @@ function rebuildWater(){
   }
   waterFaces=wf;
   for(const k of['position','normal','color']){const at=wGeo.attributes[k];at.updateRange.offset=0;at.updateRange.count=wf*12;at.needsUpdate=true}
+  {const a=wGeo.attributes.flow;a.updateRange.offset=0;a.updateRange.count=wf*8;a.needsUpdate=true;const b=wGeo.attributes.foam;b.updateRange.offset=0;b.updateRange.count=wf*4;b.needsUpdate=true}
   wGeo.setDrawRange(0,wf*6);
   waterMesh.scale.setScalar(1/S);waterMesh.position.set(ox/S,0,oz/S);
 }
@@ -532,7 +1159,6 @@ function foxBody(x,y,z){
   if(rbox(x,y,z,7.4,12.5,8.4,3.7,2.5,.75,.6))return y<10.4?((Math.floor(x*FK)&1)?TD:TL):TL;   // scarf front
   if(capD(x,y,z,3.4,13.2,7.7,11.6,9.8,9)<.5)return ST;
   if(y>14&&y<16.8&&ell(x,y,z,7.5,15.4,5.9,5.2,1.5,4.3))return z<4.5?TD:TL;                     // scarf round the neck
-  const e=ear(x,y,z)||ear(15-x,y,z);if(e)return e;
   if(ell(x,y,z,7,26.5,5.9,1.5,1.9,1.4)||ell(x,y,z,8.9,26.1,5.7,1.1,1.5,1)||ell(x,y,z,5.9,25.9,6.5,1,1.3,1))return LO;
   const ch=cheek(x,y,z)||cheek(15-x,y,z);if(ch)return ch;
   const hv=sell(x,y,z,7.5,21.3,6.4,6.9,5.1,4.9,2.6);
@@ -575,7 +1201,9 @@ const PARTS=[
   {n:'legR',fn:(x,y,z)=>foxLeg(15-x,y,z),box:[7.5,12.5,0,10,3,9.8],pv:[10,9,5.6]},
   {n:'armL',fn:foxArm,box:[-.5,4.3,7.5,15.6,3.8,7.7],pv:[2.7,14.2,5.6]},
   {n:'armR',fn:(x,y,z)=>foxArm(15-x,y,z),box:[10.7,15.5,7.5,15.6,3.8,7.7],pv:[12.3,14.2,5.6]},
-  {n:'tail',fn:foxTail,box:[9.5,21,5,22,-3.5,5.5],pv:[11.8,8.8,2.8]}];
+  {n:'tail',fn:foxTail,box:[9.5,21,5,22,-3.5,5.5],pv:[11.8,8.8,2.8]},
+  {n:'earL',fn:ear,box:[-.4,6.7,23.4,34.4,3.8,7.8],pv:[3.2,24.6,5.8]},
+  {n:'earR',fn:(x,y,z)=>ear(15-x,y,z),box:[8.3,15.4,23.4,34.4,3.8,7.8],pv:[11.8,24.6,5.8]}];
 function pivotGroup(pv){const g=new THREE.Group();g.position.set((pv[0]-7.5)*FU,pv[1]*FU,(pv[2]-5.6)*FU);return g}
 
 /* 1+2: voxel foxes. k = blocks per design unit (1.6 = current, 0.8 = cubes twice as wide) */
@@ -590,7 +1218,7 @@ function voxPart(P0,k,stat){
     c[0]=FP[m*3]*f*(1+j1*.18);c[1]=FP[m*3+1]*f*(1+j1*.1+j2*.14);c[2]=FP[m*3+2]*f*(1+j2*.18);
   };
   const r=meshRegion(g,X,Y,Z,0,X,0,Z,Y-1,fcol,false);stat.tris+=r.faces*2;
-  const mesh=new THREE.Mesh(r.geo,voxMat);mesh.scale.setScalar(FU/k);
+  const mesh=new THREE.Mesh(r.geo,foxVoxMat);mesh.scale.setScalar(FU/k);
   mesh.position.set((box[0]-pv[0])*FU,(box[2]-pv[1])*FU,(box[4]-pv[2])*FU);
   mesh.castShadow=mesh.receiveShadow=true;
   const grp=pivotGroup(pv);grp.add(mesh);return grp;
@@ -599,9 +1227,9 @@ function voxPart(P0,k,stat){
    lit in three flat bands, with a black outline drawn by a slightly fatter copy turned inside out. */
 const toonRamp=new THREE.DataTexture(new Uint8Array([95,95,95,175,175,175,255,255,255]),3,1,THREE.RGBFormat);
 toonRamp.minFilter=toonRamp.magFilter=THREE.NearestFilter;toonRamp.generateMipmaps=false;toonRamp.needsUpdate=true;
-const celMat=new THREE.MeshToonMaterial({vertexColors:true,gradientMap:toonRamp});
+const celMat=new THREE.MeshToonMaterial({vertexColors:true,gradientMap:toonRamp});patch(celMat,'cel');
 const hullMat=new THREE.MeshBasicMaterial({color:0x1c120c,side:THREE.BackSide});
-hullMat.onBeforeCompile=sh=>{sh.vertexShader=sh.vertexShader.replace('#include <begin_vertex>','vec3 transformed = vec3( position ) + normal * 0.32;')};
+patch(hullMat,'hull');
 function celPart(P0,ck,stat){
   const{fn,box,pv}=P0,pad=1;
   const X=Math.ceil((box[1]-box[0])*ck)+2*pad+1,Y=Math.ceil((box[3]-box[2])*ck)+2*pad+1,Z=Math.ceil((box[5]-box[4])*ck)+2*pad+1;
@@ -661,35 +1289,44 @@ const fox=new THREE.Group();scene.add(fox);
 const RIGS={Voxel:makeRig('vox',1.6),Chunky:makeRig('vox',.8),Cel:makeRig('cel',1.5)};
 for(const r of Object.values(RIGS)){r.root.visible=false;fox.add(r.root)}
 
-/* 4: 3D pixel art. The cel fox is drawn on its own into a tiny 56 x 72 picture from where the camera is,
-   then that picture is stood up in the world facing the camera, with hard pixels and a dark outline. */
-const PIXW=56,PIXH=72,PIXM=2.2/PIXH;
+/* 4: 3D pixel art. The cel fox is drawn on its own into a small picture whose pixels are exactly the size of
+   the world's pixels (one 240th of the screen's height), lined up on the same grid, then stood up facing the camera. */
+let PIXW=56,PIXH=72;
 const pixRT=new THREE.WebGLRenderTarget(PIXW,PIXH,{minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter});
-const pixCam=new THREE.OrthographicCamera(-PIXW*PIXM/2,PIXW*PIXM/2,PIXH*PIXM/2,-PIXH*PIXM/2,.1,40);pixCam.layers.set(1);
-const pixPlane=new THREE.Mesh(new THREE.PlaneGeometry(PIXW*PIXM,PIXH*PIXM),new THREE.ShaderMaterial({
+const pixCam=new THREE.OrthographicCamera(-1,1,1,-1,.1,40);pixCam.layers.set(1);
+const pixMat=new THREE.ShaderMaterial({
   uniforms:{t:{value:pixRT.texture},res:{value:new THREE.Vector2(PIXW,PIXH)}},
   vertexShader:'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
   fragmentShader:`varying vec2 vUv;uniform sampler2D t;uniform vec2 res;
 void main(){vec2 px=1./res;vec4 c=texture2D(t,vUv);
   if(c.a<.5){float n=max(max(texture2D(t,vUv+vec2(px.x,0.)).a,texture2D(t,vUv-vec2(px.x,0.)).a),max(texture2D(t,vUv+vec2(0.,px.y)).a,texture2D(t,vUv-vec2(0.,px.y)).a));
     if(n<.5)discard;gl_FragColor=vec4(.11,.07,.05,1.);return;}
-  vec3 q=floor(c.rgb*6.+.5)/6.;gl_FragColor=vec4(q,1.);}`}));
+  vec3 q=floor(c.rgb*6.+.5)/6.;gl_FragColor=vec4(q,1.);}`});
+const pixPlane=new THREE.Mesh(new THREE.PlaneGeometry(1,1),pixMat);
 pixPlane.visible=false;scene.add(pixPlane);
 const blob=new THREE.Mesh(new THREE.CircleGeometry(.45,20),new THREE.MeshBasicMaterial({color:0,transparent:true,opacity:.28,depthWrite:false}));
 blob.rotation.x=-Math.PI/2;blob.visible=false;scene.add(blob);
 hemi.layers.enable(1);sun.layers.enable(1);
-const pixCenter=new THREE.Vector3(),pixDir=new THREE.Vector3();
+const pcV=new THREE.Vector3(),pvV=new THREE.Vector3(),cRv=new THREE.Vector3(),cUv=new THREE.Vector3(),cFv=new THREE.Vector3();
 function drawPixelFox(){
-  pixCenter.set(P.x,P.y+1.0,P.z);
-  pixDir.copy(camera.position).sub(pixCenter).normalize();
-  pixCam.position.copy(pixCenter).addScaledVector(pixDir,12);pixCam.lookAt(pixCenter);
-  pixPlane.position.copy(pixCenter);pixPlane.quaternion.copy(pixCam.quaternion);
+  pcV.set(P.x,fox.position.y+.95,P.z);
+  camera.updateMatrixWorld();camera.getWorldDirection(cFv);cRv.setFromMatrixColumn(camera.matrixWorld,0);cUv.setFromMatrixColumn(camera.matrixWorld,1);
+  const D=Math.max(.5,pvV.copy(pcV).sub(camera.position).dot(cFv)),st=STYLES[styleI],rows=st.h>0?st.h:240;
+  let m=2*D*Math.tan(camera.fov*Math.PI/360)/rows;                 // metres per world pixel at the fox
+  let w=Math.ceil(1.9/m)+2,h=Math.ceil(2.5/m)+2;w+=w&1;h+=h&1;
+  if(h>256){m=2.5/252;w=Math.ceil(1.9/m)+2;w+=w&1;h=256}
+  if(w!==PIXW||h!==PIXH){PIXW=w;PIXH=h;pixRT.setSize(w,h);pixMat.uniforms.res.value.set(w,h)}
+  pixCam.left=-w*m/2;pixCam.right=w*m/2;pixCam.top=h*m/2;pixCam.bottom=-h*m/2;pixCam.updateProjectionMatrix();
+  pvV.copy(pcV).project(camera);                                     // snap onto the world's pixel grid
+  const sx=(pvV.x*.5+.5)*rows*camera.aspect,sy=(pvV.y*.5+.5)*rows;
+  pcV.addScaledVector(cRv,-(sx-Math.round(sx))*m).addScaledVector(cUv,-(sy-Math.round(sy))*m);
+  pixCam.position.copy(pcV).addScaledVector(cFv,-12);pixCam.quaternion.copy(camera.quaternion);
+  pixPlane.position.copy(pcV);pixPlane.quaternion.copy(camera.quaternion);pixPlane.scale.set(w*m,h*m,1);
   blob.position.set(P.x,P.y+.02,P.z);
-  const bg=scene.background,fg=scene.fog,cc=renderer.getClearColor(new THREE.Color()),ca=renderer.getClearAlpha();
-  scene.background=null;scene.fog=null;renderer.shadowMap.autoUpdate=false;
+  const cc=renderer.getClearColor(new THREE.Color()),ca=renderer.getClearAlpha();
+  renderer.shadowMap.autoUpdate=false;
   renderer.setRenderTarget(pixRT);renderer.setClearColor(0,0);renderer.clear();renderer.render(scene,pixCam);
-  renderer.setRenderTarget(null);renderer.setClearColor(cc,ca);
-  scene.background=bg;scene.fog=fg;renderer.shadowMap.autoUpdate=true;
+  renderer.setRenderTarget(null);renderer.setClearColor(cc,ca);renderer.shadowMap.autoUpdate=true;
 }
 const FOXES=['Voxel','Chunky','Cel','Pixel'];let foxKind='Voxel',rig=RIGS.Voxel;
 function setFox(k){
@@ -721,32 +1358,55 @@ function tryAxis(dx,dz){
 const keys=new Set();let joyX=0,joyY=0,jumpReq=false;
 addEventListener('keydown',e=>{keys.add(e.key.toLowerCase());if(e.key===' ')jumpReq=true});
 addEventListener('keyup',e=>keys.delete(e.key.toLowerCase()));
+let idleT=0,sitK=0,shakeT=0,needShake=false,foxWet=0,earT=2,prevSin=0,wasIn=false,camY=null;const earF=[0,0];
 function updateFox(dt){
   let fx=-joyY,rx=joyX;
   if(keys.has('w')||keys.has('arrowup'))fx=1;if(keys.has('s')||keys.has('arrowdown'))fx=-1;
   if(keys.has('a')||keys.has('arrowleft'))rx=-1;if(keys.has('d')||keys.has('arrowright'))rx=1;
   const mag=Math.min(1,Math.hypot(fx,rx));
-  P.wet=waterAt(P.x,P.y+.8,P.z)>.4;
+  P.wet=waterAt(P.x,P.y+.8,P.z)>.4;const feetWet=waterAt(P.x,P.y+.15,P.z)>.2;
   const spd=4.2*(P.wet?.55:1)*mag,s=Math.sin(theta),c=Math.cos(theta);
   let vx=0,vz=0;
   if(mag>.05){const n=Math.hypot(fx,rx);vx=((-s)*fx+c*rx)/n*spd;vz=((-c)*fx+(-s)*rx)/n*spd;
     const ty=Math.atan2(vx,vz);let d=ty-P.yaw;d=Math.atan2(Math.sin(d),Math.cos(d));P.yaw+=d*Math.min(1,dt*10)}
   if(hits(P.x,P.y,P.z))P.y=(Math.floor((P.y+.05)*S)+1)/S+.001;   // buried by building: climb out
   tryAxis(vx*dt,0);tryAxis(0,vz*dt);
-  if(jumpReq&&(P.ground||P.wet)){P.vy=P.wet?4:7;}jumpReq=false;
-  P.vy-=22*dt;if(P.wet){P.vy+=30*dt;P.vy=Math.min(P.vy,2);P.vy*=.96}
-  const ny=P.y+P.vy*dt;
-  if(P.vy<=0&&hits(P.x,ny,P.z)){P.y=(Math.floor((ny+.05)*S)+1)/S+.001;P.vy=0}
-  else if(P.vy>0&&hits(P.x,ny,P.z)){P.vy=0}
-  else P.y=ny;
-  P.ground=hits(P.x,P.y-.06,P.z);
-  /* walk cycle */
+  if(jumpReq&&(P.ground||P.wet)){P.vy=P.wet?4:7;P.ground=false}jumpReq=false;
+  if(P.ground&&P.vy<=0&&!P.wet&&hits(P.x,P.y-.08,P.z)){P.vy=0}       // standing on ground: stay put (this was the shaking)
+  else{
+    P.vy-=22*dt;if(P.wet){P.vy+=30*dt;P.vy=Math.min(P.vy,2);P.vy*=.96}
+    const ny=P.y+P.vy*dt;
+    if(P.vy<=0&&hits(P.x,ny,P.z)){P.y=(Math.floor((ny+.05)*S)+1)/S+.001;P.vy=0}
+    else if(P.vy>0&&hits(P.x,ny,P.z))P.vy=0;
+    else P.y=ny;
+  }
+  P.ground=hits(P.x,P.y-.08,P.z);
+  /* wet fur, splashes, shaking off */
+  if(P.wet)foxWet=1;else if(feetWet)foxWet=Math.max(foxWet,.45);else if(raining)foxWet=Math.min(.6,foxWet+dt*.03);else foxWet=Math.max(0,foxWet-dt/30);
+  U.foxWet.value=foxWet;
+  if(feetWet&&spd>.5&&Math.random()<dt*14)splash(P.x,P.y+.1,P.z,3);
+  if(P.wet&&!wasIn){splash(P.x,P.y+.5,P.z,16)}if(wasIn&&!P.wet)needShake=true;wasIn=P.wet;
+  if(needShake&&P.ground&&spd<.5&&!feetWet){needShake=false;shakeT=.9;foxWet=.55;
+    for(let k=0;k<30;k++){const a=Math.random()*6.28;spawn(PT,3,P.x,P.y+.7,P.z,Math.sin(a)*2.2,1+Math.random()*1.5,Math.cos(a)*2.2,1,.04,0xe4f4ff)}}
+  /* walking, sitting when left alone, ear twitches, the shake */
   const moving=spd>.2;P.phase+=dt*(moving?spd*2.4:0);
-  const sw=moving?Math.sin(P.phase)*.7*Math.min(1,spd/3):0;
-  const rp=rig.parts;rp.legL.rotation.x=sw;rp.legR.rotation.x=-sw;rp.armL.rotation.x=-sw*.8;rp.armR.rotation.x=sw*.8;
-  rp.tail.rotation.y=Math.sin(performance.now()*.003+P.phase*.5)*.25;
-  rig.root.position.y=moving?Math.abs(Math.sin(P.phase))*.05:Math.sin(performance.now()*.002)*.01;
+  idleT=moving||!P.ground?0:idleT+dt;
+  sitK+=((idleT>4&&!P.wet&&shakeT<=0?1:0)-sitK)*Math.min(1,dt*3);
+  const sw=moving?Math.sin(P.phase)*.7*Math.min(1,spd/3):0,rp=rig.parts,now=performance.now()*.001;
+  rp.legL.rotation.x=sw*(1-sitK)-1.35*sitK;rp.legR.rotation.x=-sw*(1-sitK)-1.35*sitK;
+  rp.armL.rotation.x=-sw*.8*(1-sitK)-.35*sitK;rp.armR.rotation.x=sw*.8*(1-sitK)-.35*sitK;
+  rp.tail.rotation.y=Math.sin(now*3+P.phase*.5)*.25*(1-sitK)+.9*sitK;rp.tail.rotation.x=.35*sitK;
+  earT-=dt;if(earT<=0){earT=2+Math.random()*5;earF[Math.random()<.5?0:1]=1}
+  for(let k=0;k<2;k++){earF[k]=Math.max(0,earF[k]-dt*4);const e=k?rp.earR:rp.earL;e.rotation.z=(k?1:-1)*Math.sin(earF[k]*Math.PI*3)*.3}
+  let rz=0;if(shakeT>0){shakeT-=dt;rz=Math.sin(shakeT*48)*.28*Math.min(1,shakeT*2)}
+  rig.root.rotation.z=rz;
+  rig.root.position.y=(moving?Math.abs(Math.sin(P.phase))*.05:Math.sin(now*2)*.01)-.27*sitK;
   fox.position.set(P.x,P.y,P.z);fox.rotation.y=P.yaw;
+  /* pawprints in sand, dirt and mud */
+  const sp=Math.sin(P.phase);
+  if(moving&&P.ground&&!feetWet&&(sp>0)!==(prevSin>0)){const gm=groundMatUnder();
+    if((gm>=2&&gm<=4)||wetGroundAt(P.x,P.z)){const side=sp>0?1:-1,cx=Math.cos(P.yaw),cz=-Math.sin(P.yaw);addPrint(P.x+cx*.12*side,P.y+.012,P.z+cz*.12*side,P.yaw)}}
+  prevSin=sp;
 }
 
 /* ================= camera, touch, tools ================= */
@@ -845,8 +1505,8 @@ function useTool(px,py){
   }
   if(tool==='build'&&empty&&!placed)toast('Bag is empty. Dig first.');
 }
-function placeCam(){
-  tgt.set(P.x,P.y+1.05,P.z);
+function placeCam(dt){
+  const ty=P.y+1.05;camY=camY===null||dt>=1?ty:camY+(ty-camY)*Math.min(1,dt*8);tgt.set(P.x,camY,P.z);
   const dx=Math.cos(phi)*Math.sin(theta),dy=Math.sin(phi),dz=Math.cos(phi)*Math.cos(theta);
   let r=R;
   for(let t=.4;t<R;t+=.2)if(solidAt(tgt.x+dx*t,tgt.y+dy*t,tgt.z+dz*t)){r=Math.max(.6,t-.3);break}
@@ -859,7 +1519,7 @@ addEventListener('resize',resize);resize();
 const busy=document.getElementById('busy'),statsEl=document.getElementById('stats'),bagEl=document.getElementById('bag'),memEl=document.getElementById('mem');
 const toolBtns=[...document.querySelectorAll('.tool')],rainBtn=document.getElementById('rain');
 toolBtns.forEach(b=>b.addEventListener('click',()=>{tool=b.dataset.t;toolBtns.forEach(o=>o.setAttribute('aria-pressed',o===b?'true':'false'))}));
-rainBtn.addEventListener('click',()=>{raining=!raining;rainBtn.setAttribute('aria-pressed',raining?'true':'false');rainLines.visible=raining;drawSky(raining)});
+rainBtn.addEventListener('click',()=>{raining=!raining;rainBtn.setAttribute('aria-pressed',raining?'true':'false');rainLines.visible=raining});
 const RN=400,rPos=new Float32Array(RN*6);
 for(let k=0;k<RN;k++){const x=(Math.random()-.5)*40,y=Math.random()*24,z=(Math.random()-.5)*40;rPos.set([x,y,z,x-.1,y+.7,z],k*6)}
 const rGeo=new THREE.BufferGeometry();rGeo.setAttribute('position',new THREE.BufferAttribute(rPos,3));
@@ -872,97 +1532,467 @@ function bagText(){
 }
 
 
-/* ================= looks: draw the world small, then blow it up with a filter =================
-   Fewer pixels = less work for the phone. The filter adds the style. */
-const STYLES=[
-  {name:'Clean'},
-  {name:'PS1',h:240,levels:31,dither:1,outline:0,toon:0},
-  {name:'Pixel',h:150,levels:7,dither:.7,outline:1,toon:0},
-  {name:'Ink',h:-1,levels:0,dither:0,outline:1,toon:4}];
+/* ================= looks: the world is drawn into a picture, then finished by one filter =================
+   The filter adds distance haze, creek mist, light beams, and the look's own style. */
+const STYLES=[{name:'Clean',h:0},{name:'PS1',h:240,levels:31,dither:1},{name:'Creek',h:240,pal:1,dither:.5},{name:'Pixel',h:150,pal:1,dither:.35,outline:1},{name:'Ink',h:-1,outline:1,toon:4}];
 let styleI=0;
 const rt=new THREE.WebGLRenderTarget(4,4,{minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter});
 rt.depthTexture=new THREE.DepthTexture(4,4);rt.depthTexture.type=THREE.UnsignedIntType;
+/* the creek palette: 10 colour ramps of 6 shades (shadows lean blue, lights lean gold) + 4 extras = 64 colours */
+function buildPal(){
+  const ramps=[[80,.5],[102,.44],[138,.38],[26,.42],[42,.5],[215,.12],[203,.5],[22,.82],[175,.42],[252,.32]];
+  const L=[.1,.21,.34,.47,.6,.77],out=[],c=new THREE.Color();
+  const toward=(h,t,a)=>{let d=((t-h+540)%360)-180;return(h+Math.sign(d)*Math.min(Math.abs(d),a)+360)%360};
+  for(const[h,s]of ramps)for(let k=0;k<6;k++){
+    const hh=k<3?toward(h,250,(3-k)*5):toward(h,55,(k-2)*3),ss=s*(k===0||k===5?.85:1.05);
+    c.setHSL(hh/360,ss,L[k]);out.push(new THREE.Vector3(c.r,c.g,c.b));
+  }
+  for(const hx of[0x0c0b10,0xf8f6ee,0xe8ff70,0xc8302c]){c.setHex(hx);out.push(new THREE.Vector3(c.r,c.g,c.b))}
+  return out;
+}
+const MN=NX/4;
+const mistArr=new Uint8Array(MN*MN*4),mistTex=new THREE.DataTexture(mistArr,MN,MN,THREE.RGBAFormat);
+mistTex.magFilter=mistTex.minFilter=THREE.LinearFilter;mistTex.needsUpdate=true;
 const postMat=new THREE.ShaderMaterial({
-  uniforms:{tC:{value:rt.texture},tD:{value:rt.depthTexture},res:{value:new THREE.Vector2(4,4)},levels:{value:0},dither:{value:0},outline:{value:0},toon:{value:0},near:{value:camera.near},far:{value:camera.far}},
+  uniforms:{tC:{value:rt.texture},tD:{value:rt.depthTexture},res:{value:new THREE.Vector2(4,4)},dither:{value:0},usePal:{value:0},levels:{value:0},pal:{value:buildPal()},
+    outline:{value:0},toon:{value:0},near:{value:camera.near},far:{value:camera.far},invProj:{value:new THREE.Matrix4()},camW:{value:new THREE.Matrix4()},
+    hazeCol:{value:new THREE.Color()},hazeN:{value:20},hazeF:{value:46},mistTex:{value:mistTex},mistO:{value:new THREE.Vector2()},mistS:{value:TILE*WT},
+    mistAmt:{value:0},mistCol:{value:new THREE.Color()},sunUV:{value:new THREE.Vector2(.5,.5)},rayAmt:{value:0},rayCol:{value:new THREE.Color()}},
   vertexShader:'varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}',
-  fragmentShader:`precision highp float;varying vec2 vUv;uniform sampler2D tC,tD;uniform vec2 res;uniform float levels,dither,outline,toon,near,far;
+  fragmentShader:`precision highp float;varying vec2 vUv;
+uniform sampler2D tC,tD,mistTex;uniform vec2 res,mistO,sunUV;uniform float dither,usePal,levels,outline,toon,near,far,hazeN,hazeF,mistS,mistAmt,rayAmt;
+uniform vec3 hazeCol,mistCol,rayCol;uniform mat4 invProj,camW;uniform vec3 pal[64];
 float lin(float d){float z=d*2.-1.;return 2.*near*far/(far+near-z*(far-near));}
 float b2(vec2 p){p=mod(floor(p),2.);return p.x<.5?(p.y<.5?0.:3.):(p.y<.5?2.:1.);}
 float bayer(vec2 p){return(4.*b2(p)+b2(floor(p*.5)))/16.;}
 void main(){
-  vec3 c=texture2D(tC,vUv).rgb;
+  vec3 c=texture2D(tC,vUv).rgb;float d=texture2D(tD,vUv).r;
+  if(d<.99999){
+    vec4 v=invProj*vec4(vUv*2.-1.,d*2.-1.,1.);v/=v.w;vec3 w=(camW*v).xyz;float dist=length(v.xyz);
+    if(mistAmt>0.){float wh=texture2D(mistTex,(w.xz-mistO)/mistS).r*30.;
+      if(wh>.1){float m=exp(-max(w.y-wh,0.)/1.4)*mistAmt*smoothstep(1.5,9.,dist);c=mix(c,mistCol,clamp(m,0.,.8));}}
+    c=mix(c,hazeCol,smoothstep(hazeN,hazeF,dist));
+  }
+  if(rayAmt>0.){float s=0.,wt=1.;vec2 st=(sunUV-vUv)/22.,u=vUv;
+    for(int i=0;i<22;i++){u+=st;if(u.x<0.||u.y<0.||u.x>1.||u.y>1.)break;s+=step(.99999,texture2D(tD,u).r)*wt;wt*=.94;}
+    c+=rayCol*s*.045*rayAmt;}
   if(toon>0.){float l=max(max(c.r,c.g),c.b);c*=(ceil(l*toon)/toon)/max(l,1e-3);}
-  if(outline>0.){vec2 px=1./res;float d=lin(texture2D(tD,vUv).r),e=0.;
-    e=max(e,lin(texture2D(tD,vUv+vec2(px.x,0.)).r)-d);e=max(e,lin(texture2D(tD,vUv-vec2(px.x,0.)).r)-d);
-    e=max(e,lin(texture2D(tD,vUv+vec2(0.,px.y)).r)-d);e=max(e,lin(texture2D(tD,vUv-vec2(0.,px.y)).r)-d);
-    c=mix(c,c*.22,smoothstep(.05,.14,e/d)*outline);}
-  if(levels>0.){float t=(bayer(vUv*res)-.5)*dither;c=floor(c*levels+.5+t)/levels;}
+  if(outline>0.){vec2 px=1./res;float dd=lin(d),e=0.;
+    e=max(e,lin(texture2D(tD,vUv+vec2(px.x,0.)).r)-dd);e=max(e,lin(texture2D(tD,vUv-vec2(px.x,0.)).r)-dd);
+    e=max(e,lin(texture2D(tD,vUv+vec2(0.,px.y)).r)-dd);e=max(e,lin(texture2D(tD,vUv-vec2(0.,px.y)).r)-dd);
+    c=mix(c,c*.22,smoothstep(.05,.14,e/dd)*outline);}
+  if(levels>0.){c=floor(c*levels+.5+(bayer(vUv*res)-.5)*dither)/levels;}
+  if(usePal>.5){vec3 q=c+(bayer(vUv*res)-.5)*dither*.14;float bd=1e9;vec3 bc=c;
+    for(int i=0;i<64;i++){vec3 e3=q-pal[i];float l=dot(e3,vec3(.3,.59,.11));vec3 ch=e3-l;float dd2=l*l*2.5+dot(ch,ch);if(dd2<bd){bd=dd2;bc=pal[i];}}c=bc;}
   gl_FragColor=vec4(c,1.);
 }`});
 const postScene=new THREE.Scene(),postCam=new THREE.OrthographicCamera(-1,1,1,-1,0,1);
 postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2,2),postMat));
 function sizeLook(){
-  const st=STYLES[styleI];if(!st.h)return;
-  const h=st.h>0?st.h:Math.round(innerHeight*Math.min(devicePixelRatio||1,2)*.5),w=Math.max(2,Math.round(h*innerWidth/innerHeight));
-  rt.setSize(w,h);const u=postMat.uniforms;u.res.value.set(w,h);u.levels.value=st.levels;u.dither.value=st.dither;u.outline.value=st.outline;u.toon.value=st.toon;
+  const st=STYLES[styleI],dpr=devicePixelRatio||1;
+  const h=st.h>0?st.h:st.h<0?Math.round(innerHeight*Math.min(dpr,2)*.5):Math.round(innerHeight*Math.min(dpr,1.6));
+  const w=Math.max(2,Math.round(h*innerWidth/innerHeight));
+  rt.setSize(w,h);const u=postMat.uniforms;u.res.value.set(w,h);u.dither.value=st.dither||0;u.usePal.value=st.pal?1:0;u.levels.value=st.levels||0;u.outline.value=st.outline||0;u.toon.value=st.toon||0;
+  U.snap.value.set(st.h>0?w:Math.round(240*innerWidth/innerHeight),st.h>0?h:240);
 }
-const lookBtn=document.getElementById('look'),foxBtn=document.getElementById('foxb');
-function setFoxBtn(k){setFox(k);foxBtn.textContent='Fox: '+k}
-foxBtn.addEventListener('click',()=>setFoxBtn(FOXES[(FOXES.indexOf(foxKind)+1)%FOXES.length]));
-lookBtn.addEventListener('click',()=>{styleI=(styleI+1)%STYLES.length;lookBtn.textContent='Look: '+STYLES[styleI].name;sizeLook()});
 addEventListener('resize',sizeLook);
 function draw(){
-  if(!styleI){renderer.render(scene,camera);return}
-  renderer.setRenderTarget(rt);renderer.render(scene,camera);renderer.setRenderTarget(null);renderer.render(postScene,postCam);
+  U.viewH.value=rt.height;U.fovK.value=1/(2*Math.tan(camera.fov*Math.PI/360));
+  renderer.setRenderTarget(rt);renderer.render(scene,camera);renderer.setRenderTarget(null);
+  const u=postMat.uniforms;u.invProj.value.copy(camera.projectionMatrixInverse);u.camW.value.copy(camera.matrixWorld);
+  renderer.render(postScene,postCam);
 }
+
+/* ================= the day: 5 minutes of sun, 2 minutes of night ================= */
+const DAY=300,NIGHT=120,CYC=DAY+NIGHT;
+let cycleT=25,timeSpeed=1,curHour=7;
+const hourOf=t=>t<DAY?6+12*t/DAY:(18+12*(t-DAY)/NIGHT)%24;
+const NK={top:0x060a1c,hor:0x1a2448,sun:0x9ab0ff,si:.4,hs:0x3c4e80,hg:0x10101c,hi:.42,mist:.2,ray:0,glint:.15,stars:1,cl:0x1c2440,ff:1};
+const KEYS=[[0,NK],[4.7,NK],
+ [5.7,{top:0x2b3a6e,hor:0xe39a7a,sun:0xff9a5a,si:.45,hs:0x8a90b8,hg:0x3a2e30,hi:.45,mist:.6,ray:.5,glint:.4,stars:.25,cl:0xf0a890,ff:.3}],
+ [6.6,{top:0x4f78c0,hor:0xffc49c,sun:0xffb070,si:1.0,hs:0xc9b8b0,hg:0x5a4838,hi:.55,mist:.5,ray:1,glint:1,stars:0,cl:0xffe0c8,ff:0}],
+ [8.6,{top:0x3f7fd6,hor:0xbfdcf2,sun:0xfff0d8,si:1.15,hs:0xcfe2ff,hg:0x6b5a45,hi:.62,mist:.12,ray:.25,glint:.8,stars:0,cl:0xffffff,ff:0}],
+ [12,{top:0x3a7bdc,hor:0xc5e2f5,sun:0xfff6e8,si:1.2,hs:0xd4e6ff,hg:0x6b6048,hi:.66,mist:0,ray:0,glint:.7,stars:0,cl:0xffffff,ff:0}],
+ [15.4,{top:0x3f7fd6,hor:0xc9ddef,sun:0xffeed0,si:1.15,hs:0xd0e0f8,hg:0x6b5a45,hi:.62,mist:0,ray:.2,glint:.8,stars:0,cl:0xfffaf0,ff:0}],
+ [17.1,{top:0x41609e,hor:0xffb878,sun:0xffa458,si:1.0,hs:0xe8b098,hg:0x4a3630,hi:.55,mist:.15,ray:1,glint:1,stars:0,cl:0xffd0a8,ff:.1}],
+ [18.1,{top:0x2a2f5c,hor:0xd9705a,sun:0xff7040,si:.45,hs:0x9a7090,hg:0x2a2028,hi:.45,mist:.35,ray:.5,glint:.5,stars:.3,cl:0xd88878,ff:.6}],
+ [19.4,{top:0x0c1230,hor:0x2c3460,sun:0x8ea6ff,si:.3,hs:0x3a4878,hg:0x0e0e18,hi:.36,mist:.25,ray:0,glint:.2,stars:.9,cl:0x283050,ff:1}],[24,NK]];
+const CKEYS=['top','hor','sun','hs','hg','cl'],FKEYS=['si','hi','mist','ray','glint','stars','ff'];
+const LT={};CKEYS.forEach(k=>LT[k]=new THREE.Color());
+const tc1=new THREE.Color(),tc2=new THREE.Color(),RAINC=new THREE.Color(0x9aa6b2),RAINT=new THREE.Color(0x5b6878);
+const lightDir=new THREE.Vector3(0,1,0),sunTrue=new THREE.Vector3(),camF=new THREE.Vector3(),camRt=new THREE.Vector3(),tv=new THREE.Vector3();
+let rainK=0;
+function updateTime(dt){
+  cycleT=(cycleT+dt*timeSpeed)%CYC;const h=hourOf(cycleT);curHour=h;
+  let a=KEYS[0],b=KEYS[1];for(let i=0;i<KEYS.length-1;i++)if(h>=KEYS[i][0]&&h<KEYS[i+1][0]){a=KEYS[i];b=KEYS[i+1];break}
+  const f=(h-a[0])/Math.max(1e-6,b[0]-a[0]),s=f*f*(3-2*f);
+  for(const k of CKEYS)LT[k].copy(tc1.setHex(a[1][k])).lerp(tc2.setHex(b[1][k]),s);
+  for(const k of FKEYS)LT[k]=a[1][k]+(b[1][k]-a[1][k])*s;
+  rainK+=((raining?1:0)-rainK)*Math.min(1,dt*.5);
+  LT.top.lerp(RAINT,rainK*.7);LT.hor.lerp(RAINC,rainK*.6);LT.cl.lerp(RAINC,rainK*.8);
+  /* the sun's path: up in the east, over the south, down in the west; the moon runs the other half */
+  const day=h>=6&&h<18,ang=day?Math.PI*(h-6)/12:Math.PI*(1+((h-18+24)%24)/12);
+  sunTrue.set(Math.cos(ang),Math.sin(ang)*.92,.38).normalize();
+  lightDir.copy(sunTrue);if(!day){lightDir.negate();lightDir.z=-.3}lightDir.y=Math.max(lightDir.y,.08);lightDir.normalize();
+  hemi.color.copy(LT.hs);hemi.groundColor.copy(LT.hg);hemi.intensity=LT.hi*(1+rainK*.25);
+  sun.color.copy(LT.sun);sun.intensity=LT.si*(1-rainK*.55);
+  skyU.top.value.copy(LT.top);skyU.hor.value.copy(LT.hor);skyU.sunDir.value.copy(sunTrue);skyU.sunCol.value.copy(LT.sun);
+  skyU.moonDir.value.copy(sunTrue).negate();skyU.stars.value=LT.stars;skyU.cloud.value.copy(LT.cl);skyU.rainK.value=rainK;
+  U.skyHor.value.copy(LT.hor);U.glint.value=LT.glint*(1-rainK*.8);
+  const u=postMat.uniforms;u.hazeCol.value.copy(LT.hor);
+  u.mistAmt.value=LT.mist*(1+rainK*.3);u.mistCol.value.copy(LT.hor).lerp(tc1.setHex(0xffffff),.3);
+  camera.getWorldDirection(camF);
+  tv.copy(camera.position).addScaledVector(sunTrue,100).project(camera);
+  const vis=day&&sunTrue.y>-.02&&camF.dot(sunTrue)>.1?1:0;
+  u.sunUV.value.set(tv.x*.5+.5,tv.y*.5+.5);u.rayAmt.value=LT.ray*vis*(1-rainK);u.rayCol.value.copy(LT.sun);
+}
+const clockText=()=>{const h=curHour,hh=Math.floor(h),mm=Math.floor((h-hh)*60);return(hh%12||12)+':'+String(mm).padStart(2,'0')+(hh<12?' am':' pm')};
+
+/* ---- shadows follow the fox in whole shadow-pixel steps, so they never shimmer ---- */
+const LX=new THREE.Vector3(),LY=new THREE.Vector3(),LZ=new THREE.Vector3();
+function shadowFollow(){
+  LZ.copy(lightDir);LX.set(0,1,0).cross(LZ);if(LX.lengthSq()<1e-6)LX.set(1,0,0);LX.normalize();LY.copy(LZ).cross(LX);
+  const tex=60/2048,px=P.x*LX.x+P.y*LX.y+P.z*LX.z,py=P.x*LY.x+P.y*LY.y+P.z*LY.z,pz=P.x*LZ.x+P.y*LZ.y+P.z*LZ.z;
+  const sx=Math.round(px/tex)*tex,sy=Math.round(py/tex)*tex;
+  sun.target.position.set(LX.x*sx+LY.x*sy+LZ.x*pz,LX.y*sx+LY.y*sy+LZ.y*pz,LX.z*sx+LY.z*sy+LZ.z*pz);
+  sun.position.copy(sun.target.position).addScaledVector(LZ,80);
+}
+
+/* ================= where the water is: wet banks and creek mist read these maps ================= */
+const wetArr=new Uint8Array(NX*NZ*4),wetTex=new THREE.DataTexture(wetArr,NX,NZ,THREE.RGBAFormat);wetTex.needsUpdate=true;U.wetTex.value=wetTex;
+const wtmp=new Uint8Array(NX*NZ),mtmp=new Float32Array(MN*MN);
+function buildWetMaps(){
+  wtmp.fill(0);mtmp.fill(0);
+  for(let n=0;n<act.length;n++){
+    const i=act[n],w=water[i];if(w<.05||mat[i])continue;
+    const col=(i/NY)|0,y=i-col*NY;if(y<NY-1&&water[i+1]>.05)continue;
+    const v=Math.min(254,y+1);if(v>wtmp[col])wtmp[col]=v;
+    const z=(col/NX)|0,x=col-z*NX,mi=(z>>2)*MN+(x>>2),hm=(y+Math.min(1,w))/S;if(hm>mtmp[mi])mtmp[mi]=hm;
+  }
+  for(let z=0;z<NZ;z++)for(let x=0;x<NX;x++){const c=z*NX+x;let v=wtmp[c];
+    if(x>0&&wtmp[c-1]>v)v=wtmp[c-1];if(x<NX-1&&wtmp[c+1]>v)v=wtmp[c+1];if(z>0&&wtmp[c-NX]>v)v=wtmp[c-NX];if(z<NZ-1&&wtmp[c+NX]>v)v=wtmp[c+NX];wetArr[c*4]=v}
+  wetTex.needsUpdate=true;
+  for(let z=0;z<MN;z++)for(let x=0;x<MN;x++){let v=0;
+    for(let dz=-2;dz<=2;dz++)for(let dx=-2;dx<=2;dx++){const xx=x+dx,zz=z+dz;if(xx<0||zz<0||xx>=MN||zz>=MN)continue;const q=mtmp[zz*MN+xx];if(q>v)v=q}
+    mistArr[(z*MN+x)*4]=Math.min(255,Math.round(v/30*255))}
+  mistTex.needsUpdate=true;
+  U.wetO.value.set(ox/S,oz/S);postMat.uniforms.mistO.value.set(ox/S,oz/S);
+}
+function nearWater(){   // metres to the nearest water, from the mist map (2 m cells)
+  const cx=Math.floor((P.x-ox/S)/2),cz=Math.floor((P.z-oz/S)/2);let best=99;
+  for(let dz=-20;dz<=20;dz++)for(let dx=-20;dx<=20;dx++){const x=cx+dx,z=cz+dz;if(x<0||z<0||x>=MN||z>=MN)continue;
+    if(mtmp[z*MN+x]>0){const d=Math.hypot(dx,dz)*2;if(d<best)best=d}}
+  return best;
+}
+
+/* ================= little things in the air: leaves, seeds, splashes, fireflies ================= */
+function makePts(n,add){
+  const pos=new Float32Array(n*3),rgba=new Float32Array(n*4),size=new Float32Array(n),geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.BufferAttribute(pos,3));geo.setAttribute('rgba',new THREE.BufferAttribute(rgba,4));geo.setAttribute('size',new THREE.BufferAttribute(size,1));
+  const m=new THREE.ShaderMaterial({uniforms:{uViewH:U.viewH,uFovK:U.fovK},transparent:true,depthWrite:false,blending:add?THREE.AdditiveBlending:THREE.NormalBlending,
+    vertexShader:'attribute float size;attribute vec4 rgba;varying vec4 vC;uniform float uViewH,uFovK;void main(){vec4 mv=modelViewMatrix*vec4(position,1.);gl_Position=projectionMatrix*mv;gl_PointSize=max(1.,size*uViewH*uFovK/-mv.z);vC=rgba;}',
+    fragmentShader:'varying vec4 vC;void main(){if(vC.a<.02)discard;gl_FragColor=vC;}'});
+  const pts=new THREE.Points(geo,m);pts.frustumCulled=false;scene.add(pts);
+  return{n,pos,rgba,size,geo,vel:new Float32Array(n*3),life:new Float32Array(n),kind:new Uint8Array(n),ph:new Float32Array(n),c:new Float32Array(n*3),next:0,count:new Int32Array(8)};
+}
+const PT=makePts(600,false),GL=makePts(90,true);
+function spawn(ps,kind,x,y,z,vx,vy,vz,life,sz,hex){
+  let i=-1;for(let k=0;k<ps.n;k++){const j=(ps.next+k)%ps.n;if(ps.life[j]<=0){i=j;break}}if(i<0)return;ps.next=(i+1)%ps.n;
+  ps.pos[i*3]=x;ps.pos[i*3+1]=y;ps.pos[i*3+2]=z;ps.vel[i*3]=vx;ps.vel[i*3+1]=vy;ps.vel[i*3+2]=vz;ps.life[i]=life;ps.kind[i]=kind;ps.ph[i]=Math.random()*9;ps.size[i]=sz;
+  ps.c[i*3]=(hex>>16&255)/255;ps.c[i*3+1]=(hex>>8&255)/255;ps.c[i*3+2]=(hex&255)/255;
+}
+function splash(x,y,z,n){for(let k=0;k<n;k++){const a=Math.random()*6.28,s=.5+Math.random()*1.3;spawn(PT,3,x,y,z,Math.sin(a)*s,1.4+Math.random()*2,Math.cos(a)*s,1.2,.045,0xe4f4ff)}}
+const WX=.8,WZ=.6;let ffAmt=0;
+function updatePts(ps,dt,t){
+  ps.count.fill(0);
+  for(let i=0;i<ps.n;i++){
+    const i3=i*3,i4=i*4;
+    if(ps.life[i]<=0){ps.rgba[i4+3]=0;continue}
+    ps.life[i]-=dt;const k=ps.kind[i],ph=ps.ph[i];let a=1;
+    let x=ps.pos[i3],y=ps.pos[i3+1],z=ps.pos[i3+2];
+    if(k===1){x+=(WX*.6*U.wind.value+Math.sin(t*1.8+ph)*.5)*dt;z+=(WZ*.6*U.wind.value+Math.cos(t*1.3+ph)*.4)*dt;y-=.55*dt;
+      if(solidAt(x,y,z)||waterAt(x,y,z)>.3){ps.kind[i]=11;ps.life[i]=Math.min(ps.life[i],6)}a=Math.min(1,ps.life[i]/2)}
+    else if(k===11)a=Math.min(1,ps.life[i]/2);
+    else if(k===2){x+=(WX*.4*U.wind.value+Math.sin(t*.7+ph)*.3)*dt;z+=(WZ*.4*U.wind.value+Math.cos(t*.5+ph)*.3)*dt;y+=(Math.sin(t*1.1+ph)*.12+.02)*dt;a=Math.min(1,ps.life[i]/2,(12-ps.life[i])/2)*.9}
+    else if(k===3){ps.vel[i3+1]-=9.8*dt;x+=ps.vel[i3]*dt;y+=ps.vel[i3+1]*dt;z+=ps.vel[i3+2]*dt;if(ps.vel[i3+1]<0&&(solidAt(x,y,z)||waterAt(x,y,z)>.3))ps.life[i]=0}
+    else if(k===4){x+=Math.sin(t*.9+ph*3)*.5*dt;z+=Math.cos(t*.7+ph*2)*.5*dt;y+=Math.sin(t*1.3+ph)*.25*dt;
+      a=Math.pow(Math.max(0,Math.sin(t*1.6+ph*5)),4)*ffAmt;if(Math.hypot(x-P.x,z-P.z)>17)ps.life[i]=0}
+    ps.pos[i3]=x;ps.pos[i3+1]=y;ps.pos[i3+2]=z;
+    ps.rgba[i4]=ps.c[i3];ps.rgba[i4+1]=ps.c[i3+1];ps.rgba[i4+2]=ps.c[i3+2];ps.rgba[i4+3]=Math.max(0,a);
+    ps.count[k%8]++;
+  }
+  ps.geo.attributes.position.needsUpdate=true;ps.geo.attributes.rgba.needsUpdate=true;ps.geo.attributes.size.needsUpdate=true;
+}
+function colTopAtM(xm,zm){const x=Math.floor(xm*S)-ox,z=Math.floor(zm*S)-oz;if(x<0||z<0||x>=NX||z>=NZ)return -1;return z*NX+x}
+let leafAcc=0;
+function spawners(dt){
+  leafAcc+=dt*(1+1.6*U.wind.value)*(raining?1.5:1);
+  while(leafAcc>1){leafAcc-=1;
+    for(let k=0;k<6;k++){const a=Math.random()*6.28,r=2+Math.random()*16,c=colTopAtM(P.x+Math.sin(a)*r,P.z+Math.cos(a)*r);if(c<0)continue;
+      const m=mat[c*NY+colTop[c]];if(m!==8&&m!==9)continue;
+      const col=m===9?0x3d6e3a:[0x5f9e46,0x7fae4a,0xd9862f,0xd8b43a][(Math.random()*4)|0];
+      spawn(PT,1,(ox+(c%NX)+Math.random())/S,colTop[c]/S-.2,(oz+((c/NX)|0)+Math.random())/S,0,0,0,30,.07,col);break}}
+  const dayK=curHour>7.5&&curHour<17.5&&!raining?1:0;
+  if(dayK&&PT.count[2]<35){const a=Math.random()*6.28,r=1+Math.random()*10,x=P.x+Math.sin(a)*r,z=P.z+Math.cos(a)*r,c=colTopAtM(x,z);
+    if(c>=0)spawn(PT,2,x,(colTop[c]+1)/S+.4+Math.random()*2.2,z,0,0,0,12,.035,0xf6f1df)}
+  ffAmt=raining?0:LT.ff;
+  if(ffAmt>.05&&GL.count[4]<48*ffAmt){const a=Math.random()*6.28,r=1.5+Math.random()*13,x=P.x+Math.sin(a)*r,z=P.z+Math.cos(a)*r,c=colTopAtM(x,z);
+    if(c>=0&&water[c*NY+colTop[c]+1]<.05)spawn(GL,4,x,(colTop[c]+1)/S+.3+Math.random()*1.6,z,0,0,0,60,.07,0xd6ff5a)}
+}
+
+/* ================= pawprints ================= */
+const prints=[],PRN=60,prGeo=new THREE.PlaneGeometry(.09,.12);prGeo.rotateX(-Math.PI/2);let prI=0;
+for(let k=0;k<PRN;k++){const m=new THREE.Mesh(prGeo,new THREE.MeshBasicMaterial({color:0x2a1a10,transparent:true,opacity:0,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2}));
+  m.visible=false;scene.add(m);prints.push({m,age:99})}
+function addPrint(x,y,z,yaw){const p=prints[prI++%PRN];p.m.position.set(x,y,z);p.m.rotation.y=yaw;p.age=0;p.m.visible=true}
+function updatePrints(dt){for(const p of prints){if(!p.m.visible)continue;p.age+=dt;p.m.material.opacity=.42*Math.max(0,1-p.age/30);if(p.age>30)p.m.visible=false}}
+function groundMatUnder(){const x=Math.floor(P.x*S)-ox,z=Math.floor(P.z*S)-oz,y=Math.floor((P.y-.05)*S);if(x<0||z<0||x>=NX||z>=NZ||y<0)return 0;return mat[idx(x,y,z)]}
+function wetGroundAt(xm,zm){const c=colTopAtM(xm,zm);return c>=0&&wetArr[c*4]>0}
+
+/* ================= sounds: the valley's own sounds from What the Water Brings (creek, falls and rain left off) ================= */
+let NAT=null,actx=null,sndOn=true,sndT=0,nearW=99;
+function startAudio(){
+  try{actx=new(window.AudioContext||window.webkitAudioContext)();const master=actx.createGain();master.gain.value=.9;master.connect(actx.destination);
+    NAT=PKNature.make(actx,master);for(const id of['creek','falls','rain','splash','plop'])NAT.user[id]={on:false};}catch(e){actx=null;NAT=null}
+}
+function soundOn(on){sndOn=on;if(on&&!actx)startAudio();if(actx){if(on)actx.resume();else actx.suspend()}}
+addEventListener('pointerdown',()=>{if(sndOn&&!actx)startAudio();if(actx&&sndOn&&actx.state==='suspended')actx.resume()},{capture:true});
+function soundUpdate(dt){
+  if(!NAT||!sndOn)return;sndT+=dt;if(sndT>1){sndT=0;nearW=nearWater()}
+  NAT.amb.update(dt,{hour:curHour,storm:raining?.45:0,water:nearW,pond:LIFE.pondDist(),spring:99,falls:null,wet:U.rainWet.value*3});
+}
+function sfx(id,x,z){
+  if(!NAT||!sndOn)return;camRt.setFromMatrixColumn(camera.matrixWorld,0);
+  const dx=x-camera.position.x,dz=z-camera.position.z,d=Math.hypot(dx,dz);
+  NAT.call(id,{dist:Math.max(2,d),pan:Math.max(-1,Math.min(1,(dx*camRt.x+dz*camRt.z)/Math.max(1,d)))});
+}
+
+/* ================= life: the animals of What the Water Brings, in their colours, living near the fox ================= */
+const LIFE=(()=>{
+  const mats={};
+  function tm(hex,two){const k=hex+(two?'d':'');if(!mats[k]){const m=new THREE.MeshToonMaterial({color:hex,gradientMap:toonRamp,side:two?THREE.DoubleSide:THREE.FrontSide});patch(m,'anim');mats[k]=m}return mats[k]}
+  const G={sph:new THREE.SphereGeometry(1,10,7),box:new THREE.BoxGeometry(1,1,1),cyl:new THREE.CylinderGeometry(1,1,1,7),cone:new THREE.ConeGeometry(1,1,6),pl:new THREE.PlaneGeometry(1,1)};
+  function pm(g,hex,sx,sy,sz,x,y,z,rx,ry,rz,two){const m=new THREE.Mesh(G[g],tm(hex,two));m.scale.set(sx,sy,sz);m.position.set(x||0,y||0,z||0);m.rotation.set(rx||0,ry||0,rz||0);m.castShadow=true;return m}
+  const rnd=(a,b)=>a+Math.random()*(b-a);
+  function topAt(xm,zm){const c=colTopAtM(xm,zm);if(c<0)return null;return{c,y:(colTop[c]+1)/S,m:mat[c*NY+colTop[c]],w:water[c*NY+colTop[c]+1]}}
+  function waterTop(xm,zm){const c=colTopAtM(xm,zm);if(c<0)return null;let y=colTop[c]+1,top=null,n=0;while(y<NY&&water[c*NY+y]>.05){top=(y+Math.min(1,water[c*NY+y]))/S;y++;n++}return top===null?null:{y:top,n}}
+  function near(r0,r1,test){for(let k=0;k<40;k++){const a=Math.random()*6.28,r=rnd(r0,r1),x=P.x+Math.sin(a)*r,z=P.z+Math.cos(a)*r,v=test(x,z);if(v)return v}return null}
+  const meadow=(x,z)=>{const t=topAt(x,z);return t&&t.m===1&&t.w<.05?{x,z,y:t.y}:null};
+  const onWater=(x,z)=>{const w=waterTop(x,z);return w?{x,z,y:w.y,n:w.n}:null};
+  const deep=(x,z)=>{const w=waterTop(x,z);return w&&w.n>=2?{x,z,y:w.y}:null};
+  function bank(x,z){const t=topAt(x,z);if(!t||t.w>.05||t.m>5)return null;
+    for(let k=0;k<8;k++){const a=k/8*6.283,wx=x+Math.sin(a)*.6,wz=z+Math.cos(a)*.6,w=waterTop(wx,wz);if(w&&Math.abs(w.y-t.y)<.7)return{x,z,y:t.y,toA:a}}return null}
+  const isDay=()=>curHour>7.2&&curHour<17.8,dusky=()=>(curHour>5.4&&curHour<8.6)||(curHour>16.4&&curHour<19.6);
+  const L={list:[]};
+
+  /* butterflies over the meadow by day */
+  const bfl=[0xea7a2a,0xff9a45,0xf2cf3a,0xea7a2a].map(c=>{const g=new THREE.Group();g.add(pm('sph',0x231d1a,.012,.012,.045));const w=[];
+    for(const s of[-1,1]){const p=new THREE.Group();p.add(pm('pl',c,.075,.065,1,s*.037,0,0,-Math.PI/2,0,0,true));g.add(p);w.push(p)}
+    g.visible=false;scene.add(g);return{g,w,on:false,ax:0,az:0,t:0,tx:0,ty:0,tz:0,ph:Math.random()*9}});
+  /* dragonflies over the water */
+  const dfl=[0,1,2].map(()=>{const g=new THREE.Group();g.add(pm('box',0x2f6fb8,.012,.012,.11));g.add(pm('sph',0x24508f,.015,.015,.015,0,0,.06));const w=[];
+    for(const zz of[.015,-.01])for(const s of[-1,1]){const p=pm('pl',0xd4e9ec,.07,.018,1,s*.035,.006,zz,-Math.PI/2,0,0,true);g.add(p);w.push(p)}
+    g.visible=false;scene.add(g);return{g,w,on:false,ax:0,az:0,ay:0,t:0,tx:0,ty:0,tz:0}});
+  /* minnows in deep water */
+  const fish=[0,1,2,3,4,5].map(()=>{const g=new THREE.Group();g.add(pm('sph',0x5d7c86,.025,.022,.08));g.add(pm('cone',0x3f5a64,.025,.05,.02,0,0,-.09,-Math.PI/2));
+    g.visible=false;scene.add(g);return{g,a:Math.random()*6.28,r:rnd(.4,1.5),sp:rnd(.5,.9)*(Math.random()<.5?1:-1),fl:0}});
+  let pool=null;
+  /* frogs at the water's edge */
+  const frogs=[0,1,2].map(()=>{const g=new THREE.Group();g.add(pm('sph',0x5f8f3f,.05,.035,.06,0,.035,0));g.add(pm('sph',0x8fb85f,.035,.025,.035,0,.055,.045));
+    for(const s of[-1,1]){g.add(pm('box',0x2a2a2e,.018,.018,.018,s*.022,.077,.05));g.add(pm('box',0x3f6b2f,.03,.02,.07,s*.05,.015,-.03))}
+    g.visible=false;scene.add(g);return{g,st:'off',t:0,x:0,y:0,z:0,to:null}});
+  /* the great blue heron */
+  const heron=(()=>{const g=new THREE.Group(),b=new THREE.Group();b.position.y=.62;g.add(b);
+    b.add(pm('sph',0x8494a4,.13,.11,.24));b.add(pm('cone',0x5d6c7c,.07,.18,.07,0,-.02,-.26,-Math.PI/2-.3));
+    const neck=new THREE.Group();neck.position.set(0,.05,.16);b.add(neck);neck.add(pm('cyl',0xe8e6e0,.04,.22,.04,0,.1,.02,.35));
+    const head=new THREE.Group();head.position.set(0,.22,.08);neck.add(head);head.add(pm('sph',0xe8e6e0,.045,.045,.07));head.add(pm('cone',0xe0a030,.02,.13,.02,0,0,.1,Math.PI/2));head.add(pm('box',0x2a2a2e,.03,.02,.12,0,.03,-.06,.3));
+    for(const s of[-1,1])g.add(pm('cyl',0x5a5040,.012,.62,.012,s*.05,.31,0));
+    const wings=[-1,1].map(s=>{const w=new THREE.Group();w.position.set(s*.08,.66,0);w.add(pm('box',0x8494a4,.5,.02,.26,s*.25,0,0));w.add(pm('box',0x2a2a2e,.16,.022,.2,s*.52,0,-.02));w.visible=false;g.add(w);return w});
+    g.visible=false;scene.add(g);return{g,head,neck,wings,st:'off',t:0,cool:0,x:0,y:0,z:0,vx:0,vz:0}})();
+  /* white-tailed deer at dawn and dusk */
+  const deer=[1.05,.9,.85].map(sc=>{const g=new THREE.Group(),b=new THREE.Group();g.add(b);
+    b.add(pm('sph',0x946a42,.2,.22,.5,0,.85,0));b.add(pm('sph',0xf0ece2,.12,.08,.3,0,.72,.02));
+    const neck=new THREE.Group();neck.position.set(0,1.0,.42);b.add(neck);neck.add(pm('cyl',0x946a42,.08,.42,.08,0,.15,.06,.5));
+    const head=new THREE.Group();head.position.set(0,.36,.18);neck.add(head);head.add(pm('sph',0x946a42,.08,.08,.16,0,0,.05));head.add(pm('box',0x2a2a2e,.05,.04,.06,0,-.02,.2));
+    for(const s of[-1,1])head.add(pm('sph',0x946a42,.03,.08,.02,s*.08,.09,-.02,0,0,s*.5));
+    const tail=pm('sph',0xf0ece2,.06,.12,.04,0,.95,-.5);b.add(tail);
+    const legs=[[-.1,.32],[.1,.32],[-.1,-.34],[.1,-.34]].map(q=>{const l=new THREE.Group();l.position.set(q[0],.72,q[1]);b.add(l);l.add(pm('box',0x946a42,.045,.72,.05,0,-.36,0));return l});
+    g.scale.setScalar(sc);g.visible=false;scene.add(g);return{g,b,neck,head,tail,legs,st:'off',x:0,z:0,yaw:0,t:0,fx:0,fz:0,ph:Math.random()*6}});
+  let herdCool=0;
+  /* a flock of birds in a loose V, now and then, by day */
+  const birds=[0,1,2,3,4,5,6].map(()=>{const g=new THREE.Group();g.add(pm('sph',0x2a2a2e,.05,.04,.12));const w=[-1,1].map(s=>{const p=new THREE.Group();p.add(pm('box',0x3a3a40,.22,.01,.08,s*.11,0,0));g.add(p);return p});
+    g.visible=false;scene.add(g);return{g,w}});
+  const flock={on:false,t:rnd(20,40),x:0,y:0,z:0,dx:0,dz:0,life:0};
+  /* bats at dusk */
+  const bats=[0,1,2,3,4].map(()=>{const g=new THREE.Group();g.add(pm('sph',0x2a262c,.03,.03,.05));const w=[-1,1].map(s=>{const p=new THREE.Group();p.add(pm('box',0x1c1a1e,.1,.006,.06,s*.05,0,0));g.add(p);return p});
+    g.visible=false;scene.add(g);return{g,w,a:Math.random()*6.28,r:rnd(5,11),h:rnd(3,7),sp:rnd(.8,1.4)}});
+
+  function flap(w,amt,t,f){w[0].rotation.z=Math.sin(t*f)*amt;w[1].rotation.z=-Math.sin(t*f)*amt}
+  L.pondDist=()=>pool?Math.hypot(pool.x-P.x,pool.z-P.z):99;
+  L.update=(t,dt)=>{
+    /* butterflies */
+    const bOn=isDay()&&!raining;
+    for(const b of bfl){
+      if(!bOn){b.g.visible=false;b.on=false;continue}
+      if(!b.on||Math.hypot(b.ax-P.x,b.az-P.z)>26){const s=near(5,15,meadow);if(!s){b.g.visible=false;continue}b.on=true;b.ax=s.x;b.az=s.z;b.g.position.set(s.x,s.y+1,s.z);b.t=0}
+      b.t-=dt;const gp=b.g.position;
+      if(b.t<=0||Math.hypot(gp.x-P.x,gp.z-P.z)<1.3){const a=Math.random()*6.28,r=rnd(.5,2.5),away=Math.hypot(gp.x-P.x,gp.z-P.z)<1.3;
+        b.tx=away?gp.x+(gp.x-P.x)*2:b.ax+Math.sin(a)*r;b.tz=away?gp.z+(gp.z-P.z)*2:b.az+Math.cos(a)*r;const tt=topAt(b.tx,b.tz);b.ty=(tt?tt.y:gp.y)+rnd(.3,1.3);b.t=rnd(1.2,2.6)}
+      const k=Math.min(1,dt*1.4),ox0=gp.x,oz0=gp.z;gp.x+=(b.tx-gp.x)*k;gp.z+=(b.tz-gp.z)*k;gp.y+=(b.ty-gp.y)*k+Math.sin(t*7+b.ph)*.004;
+      b.g.rotation.y=Math.atan2(gp.x-ox0,gp.z-oz0);flap(b.w,.3+.9*Math.abs(Math.sin(t*11+b.ph)),t,0);b.w[0].rotation.z=.3+1.1*Math.abs(Math.sin(t*14+b.ph));b.w[1].rotation.z=-b.w[0].rotation.z;
+      b.g.visible=true;
+    }
+    /* dragonflies */
+    for(const d of dfl){
+      if(!isDay()||raining){d.g.visible=false;d.on=false;continue}
+      if(!d.on||Math.hypot(d.ax-P.x,d.az-P.z)>24){const s=near(3,20,onWater);if(!s){d.g.visible=false;continue}d.on=true;d.ax=s.x;d.az=s.z;d.ay=s.y;d.g.position.set(s.x,s.y+.5,s.z);d.t=0}
+      d.t-=dt;const gp=d.g.position;
+      if(d.t<=0){const a=Math.random()*6.28,r=rnd(.4,3);d.tx=d.ax+Math.sin(a)*r;d.tz=d.az+Math.cos(a)*r;const w=waterTop(d.tx,d.tz);d.ty=(w?w.y:d.ay)+rnd(.25,.8);d.t=rnd(.8,2.4)}
+      const k=Math.min(1,dt*(d.t>.5?6:1)),ox0=gp.x,oz0=gp.z;gp.x+=(d.tx-gp.x)*k;gp.z+=(d.tz-gp.z)*k;gp.y+=(d.ty-gp.y)*k;
+      if(Math.hypot(gp.x-ox0,gp.z-oz0)>.002)d.g.rotation.y=Math.atan2(gp.x-ox0,gp.z-oz0);
+      for(const w of d.w)w.scale.y=.6+.4*Math.abs(Math.sin(t*60+w.id));d.g.visible=true;
+    }
+    /* minnows */
+    if(!pool||Math.hypot(pool.x-P.x,pool.z-P.z)>28){pool=near(2,22,deep)}
+    for(const f of fish){
+      if(!pool){f.g.visible=false;continue}
+      const dF=Math.hypot(f.g.position.x-P.x,f.g.position.z-P.z);if(dF<2.5&&f.fl<=0)f.fl=1.2;f.fl-=dt;
+      f.a+=f.sp*dt*(f.fl>0?4:1)/f.r;const x=pool.x+Math.cos(f.a)*f.r,z=pool.z+Math.sin(f.a)*f.r,w=waterTop(x,z);
+      if(!w){f.r=Math.max(.3,f.r*.9);continue}
+      f.g.position.set(x,w.y-.28-.1*Math.sin(f.a*2),z);f.g.rotation.y=Math.atan2(-Math.sin(f.a)*Math.sign(f.sp),Math.cos(f.a)*Math.sign(f.sp));f.g.visible=true;
+    }
+    /* frogs: sit on the bank, plop into the water when the fox comes near */
+    for(const fr of frogs){
+      if(fr.st==='off'||(fr.st==='sit'&&Math.hypot(fr.x-P.x,fr.z-P.z)>24)){fr.t-=dt;if(fr.t>0&&fr.st==='off')continue;
+        const s=near(4,18,bank);if(!s){fr.g.visible=false;continue}fr.st='sit';fr.x=s.x;fr.z=s.z;fr.y=s.y;fr.toA=s.toA;fr.g.position.set(s.x,s.y,s.z);fr.g.rotation.y=s.toA;fr.g.visible=true}
+      if(fr.st==='sit'){fr.g.children[1].scale.y=.025*(1+.15*Math.max(0,Math.sin(t*5+fr.x)));
+        if(Math.hypot(fr.x-P.x,fr.z-P.z)<2.4){fr.st='hop';fr.t=0;fr.to={x:fr.x+Math.sin(fr.toA)*.9,z:fr.z+Math.cos(fr.toA)*.9}}}
+      if(fr.st==='hop'){fr.t+=dt/.45;const k=Math.min(1,fr.t),w=waterTop(fr.to.x,fr.to.z),ey=w?w.y:fr.y;
+        fr.g.position.set(fr.x+(fr.to.x-fr.x)*k,fr.y+(ey-fr.y)*k+Math.sin(k*Math.PI)*.35,fr.z+(fr.to.z-fr.z)*k);
+        if(k>=1){fr.st='off';fr.t=rnd(15,30);fr.g.visible=false;splash(fr.to.x,ey,fr.to.z,8)}}
+    }
+    /* the heron */
+    const H=heron;
+    if(H.st==='off'){H.cool-=dt;if(H.cool<=0&&isDay()){const s=near(12,36,(x,z)=>{const b=bank(x,z);return b&&deep(x+Math.sin(b.toA)*1.2,z+Math.cos(b.toA)*1.2)?b:null});
+      if(s){H.st='stand';H.x=s.x;H.z=s.z;H.y=s.y;H.g.position.set(s.x,s.y,s.z);H.g.rotation.y=s.toA;H.g.visible=true;H.wings.forEach(w=>w.visible=false)}else H.cool=5}}
+    else if(H.st==='stand'){H.neck.rotation.x=Math.max(0,Math.sin(t*.4+H.x))*.9;
+      if(Math.hypot(H.x-P.x,H.z-P.z)<9){H.st='fly';H.t=0;const d=Math.hypot(H.x-P.x,H.z-P.z)||1;H.vx=(H.x-P.x)/d*6;H.vz=(H.z-P.z)/d*6;H.g.rotation.y=Math.atan2(H.vx,H.vz);H.wings.forEach(w=>w.visible=true);H.neck.rotation.x=-.5;sfx('heron',H.x,H.z)}
+      if(Math.hypot(H.x-P.x,H.z-P.z)>45){H.st='off';H.g.visible=false;H.cool=2}}
+    else if(H.st==='fly'){H.t+=dt;const gp=H.g.position;gp.x+=H.vx*dt;gp.z+=H.vz*dt;gp.y+=Math.min(2.5,H.t*1.5)*dt;flap(H.wings,.7,t,9);
+      if(H.t>9){H.st='off';H.g.visible=false;H.cool=rnd(50,90)}}
+    /* deer */
+    herdCool-=dt;
+    const dOn=dusky()&&!raining;
+    if(dOn&&deer[0].st==='off'&&herdCool<=0){const s=near(20,32,(x,z)=>{const m=meadow(x,z);return m&&!waterTop(x,z)?m:null});
+      if(s)deer.forEach((d,i)=>{d.st='graze';d.x=s.x+rnd(-3,3);d.z=s.z+rnd(-3,3);d.yaw=Math.random()*6.28;d.t=rnd(0,4);d.g.visible=true});else herdCool=5}
+    for(const d of deer){
+      if(d.st==='off')continue;
+      const dk=Math.hypot(d.x-P.x,d.z-P.z);
+      if(d.st==='graze'){d.t+=dt;const down=Math.sin(d.t*.5+d.ph)>-.2;d.neck.rotation.x+=((down?1.3:0)-d.neck.rotation.x)*Math.min(1,dt*2);
+        if(dk<11||!dOn&&dk>20){if(dk<11){sfx('deer',d.x,d.z);deer.forEach(e=>{if(e.st==='graze'){e.st='flee';e.t=0;const dd=Math.hypot(e.x-P.x,e.z-P.z)||1;e.fx=(e.x-P.x)/dd;e.fz=(e.z-P.z)/dd;e.yaw=Math.atan2(e.fx,e.fz)}})}else{d.st='off';d.g.visible=false}}
+        if(dk>45){d.st='off';d.g.visible=false}}
+      if(d.st==='flee'){d.t+=dt;d.x+=d.fx*7*dt;d.z+=d.fz*7*dt;d.neck.rotation.x=-.2;d.tail.rotation.x=-.8;
+        const sw=Math.sin(d.t*12);d.legs[0].rotation.x=d.legs[1].rotation.x=sw*.6;d.legs[2].rotation.x=d.legs[3].rotation.x=-sw*.6;
+        if(d.t>5){d.st='off';d.g.visible=false;herdCool=rnd(60,120)}}
+      const g=topAt(d.x,d.z);const by=d.st==='flee'?Math.abs(Math.sin(d.t*6))*.35:0;
+      if(g)d.g.position.set(d.x,g.y+by,d.z);d.g.rotation.y=d.yaw;
+    }
+    /* the flock */
+    flock.t-=dt;
+    if(!flock.on&&flock.t<=0&&isDay()&&!raining){flock.on=true;const a=Math.random()*6.28;flock.dx=Math.sin(a);flock.dz=Math.cos(a);
+      flock.x=P.x-flock.dx*60;flock.z=P.z-flock.dz*60;flock.y=P.y+rnd(18,26);flock.life=0}
+    if(flock.on){flock.life+=dt;flock.x+=flock.dx*10*dt;flock.z+=flock.dz*10*dt;
+      birds.forEach((b,i)=>{const row=Math.ceil(i/2),side=i%2?1:-1;b.g.position.set(flock.x-flock.dx*row*1.2+flock.dz*side*row*.9,flock.y+Math.sin(t*2+i)*.2,flock.z-flock.dz*row*1.2-flock.dx*side*row*.9);
+        b.g.rotation.y=Math.atan2(flock.dx,flock.dz);flap(b.w,.6,t+i*.4,9);b.g.visible=true});
+      if(flock.life>12){flock.on=false;flock.t=rnd(45,90);birds.forEach(b=>b.g.visible=false)}}
+    /* bats */
+    const batOn=(curHour>18.2&&curHour<21.5)||(curHour>3.5&&curHour<5.6);
+    for(const b of bats){if(!batOn){b.g.visible=false;continue}
+      b.a+=b.sp*dt+Math.sin(t*3+b.r)*dt;const r=b.r+Math.sin(t*2.3+b.h)*1.5;
+      b.g.position.set(P.x+Math.cos(b.a)*r,P.y+b.h+Math.sin(t*4+b.r)*.6,P.z+Math.sin(b.a)*r);b.g.rotation.y=-b.a;flap(b.w,1,t,22);b.g.visible=true}
+  };
+  return L;
+})();
+
+/* ================= settings ================= */
+const panel=document.getElementById('panel'),rowsEl=document.getElementById('rows');
+const OPTS=[['fox','Fox',['Voxel','Chunky','Cel','Pixel']],['look','Look',['Clean','PS1','Creek','Pixel','Ink']],['speed','Time speed',['1×','2×','4×','8×']],['wobble','PS1 wobble',['Off','On']],['sound','Sounds',['Off','On']]];
+const SET={fox:'Voxel',look:'Clean',speed:'1×',wobble:'Off',sound:'On'};
+function applySet(k,v){
+  SET[k]=v;
+  if(k==='fox'){setFox(v)}
+  if(k==='look'){styleI=STYLES.findIndex(q=>q.name===v);sizeLook()}
+  if(k==='speed')timeSpeed=parseInt(v);
+  if(k==='wobble')U.wob.value=v==='On'?1:0;
+  if(k==='sound')soundOn(v==='On');
+  for(const b of rowsEl.querySelectorAll('button[data-k="'+k+'"]'))b.setAttribute('aria-pressed',b.dataset.v===v?'true':'false');
+}
+for(const[k,label,vals]of OPTS){
+  const r=document.createElement('div');r.className='pr';const s=document.createElement('span');s.textContent=label;r.appendChild(s);
+  const g=document.createElement('div');g.className='sg';
+  for(const v of vals){const b=document.createElement('button');b.textContent=v;b.dataset.k=k;b.dataset.v=v;b.setAttribute('aria-pressed',SET[k]===v?'true':'false');b.addEventListener('click',()=>applySet(k,v));g.appendChild(b)}
+  r.appendChild(g);rowsEl.appendChild(r);
+}
+document.getElementById('setb').addEventListener('click',()=>panel.classList.add('open'));
+document.getElementById('closeP').addEventListener('click',()=>panel.classList.remove('open'));
+const clockEl=document.getElementById('clock');
 
 /* ================= start ================= */
 let ready=false;
+sizeLook();
 busy.textContent='Building the land around the fox…';busy.style.display='block';
 requestAnimationFrame(()=>setTimeout(()=>{
   const zs=SEGL*.35,xs=cxAt(0,zs)+5;P.x=xs;P.z=zs;
   loadWindow(Math.floor(xs/TILE),Math.floor(zs/TILE));
-  const c=(Math.floor(zs*S)-oz)*NX+(Math.floor(xs*S)-ox);P.y=(colTop[c]+1)/S+.01;
-  theta=P.yaw+Math.PI;placeCam();
+  const c=(Math.floor(zs*S)-oz)*NX+(Math.floor(xs*S)-ox);P.y=(colTop[c]+1)/S+.001;P.ground=true;
+  theta=P.yaw+Math.PI;updateTime(0);placeCam(1);
   const fx=(Math.floor(xs*S)-ox)/CS|0,fz=(Math.floor(zs*S)-oz)/CS|0;
   for(let cz=0;cz<NCX;cz++)for(let cx=0;cx<NCX;cx++)if(Math.max(Math.abs(cx-fx),Math.abs(cz-fz))<=4){remesh(cz*NCX+cx);dirty.delete(cz*NCX+cx)}
-  rebuildWater();busy.style.display='none';ready=true;
+  rebuildWater();buildWetMaps();busy.style.display='none';ready=true;
 },30));
 
-let last=performance.now(),simAcc=0,wT=0,fr=0,fpsT=0,fps=0;
+let last=performance.now(),simAcc=0,wT=0,mT=0,fr=0,fpsT=0,fps=0,gt=0;
 function frame(now){
-  const raw=(now-last)/1000,dt=Math.min(.05,raw);last=now;
+  const raw=(now-last)/1000,dt=Math.min(.05,raw);last=now;gt+=dt;U.time.value=gt;
   if(ready){
     updateFox(dt);
     const ptx=Math.floor(P.x/TILE),ptz=Math.floor(P.z/TILE);
-    if(ptx!==wtx+1||ptz!==wtz+1)shiftWindow(ptx-(wtx+1),ptz-(wtz+1));
+    if(ptx!==wtx+1||ptz!==wtz+1){shiftWindow(ptx-(wtx+1),ptz-(wtz+1));buildWetMaps()}
     simAcc+=Math.min(.1,raw);const step=1/(30*S),t0=performance.now();
     while(simAcc>=step){tick();simAcc-=step;if(performance.now()-t0>8){simAcc=0;break}}
     wT+=dt;if(wT>.1){wT=0;rebuildWater()}
+    mT+=dt;if(mT>.5){mT=0;buildWetMaps()}
     const t1=performance.now(),fcx=(Math.floor(P.x*S)-ox)/CS|0,fcz=(Math.floor(P.z*S)-oz)/CS|0;
     while(dirty.size&&performance.now()-t1<7){
       let best=-1,bd=1e9;for(const ci of dirty){const d=Math.max(Math.abs(ci%NCX-fcx),Math.abs(((ci/NCX)|0)-fcz));if(d<bd){bd=d;best=ci}}
       dirty.delete(best);remesh(best);
     }
     R+=(goalR-R)*(1-Math.exp(-dt*5));
-    placeCam();
-    sun.position.set(P.x+SUND.x*80,P.y+SUND.y*80,P.z+SUND.z*80);sun.target.position.set(P.x,P.y,P.z);
+    placeCam(dt);
+    updateTime(dt);shadowFollow();
+    U.rainWet.value+=((raining?.2:0)-U.rainWet.value)*Math.min(1,dt*.15);
+    U.wind.value=.6+.35*Math.sin(gt*.13)+.2*Math.sin(gt*.41)+(raining?.8:0);
+    spawners(dt);updatePts(PT,dt,gt);updatePts(GL,dt,gt);updatePrints(dt);LIFE.update(gt,dt);soundUpdate(dt);
+    skyDome.position.copy(camera.position);
     if(raining){for(let k=0;k<RN;k++){const b=k*6;let y=rPos[b+1]-dt*24;if(y<0)y+=24;rPos[b+1]=y;rPos[b+4]=y+.7}
       rGeo.attributes.position.needsUpdate=true;rainLines.position.set(P.x,P.y-4,P.z)}
+    if(foxKind==='Pixel')drawPixelFox();
   }
-  if(ready&&foxKind==='Pixel')drawPixelFox();
   draw();
   fr++;fpsT+=dt;
   if(fpsT>=1&&ready){fps=Math.round(fr/fpsT);fr=0;fpsT=0;
     let tf=waterFaces;for(const f of chunkFaces.values())tf+=f;
-    statsEl.textContent=STYLES[styleI].name+' look · 144×144 m loaded · '+fmt(tf*2)+' triangles · '+fps+' fps';
+    statsEl.textContent=clockText()+' · '+STYLES[styleI].name+' look · '+fmt(tf*2)+' triangles · '+fps+' fps';
     memEl.textContent=memory.size?'Remembered places: '+memory.size+' tile'+(memory.size>1?'s':'')+' · '+Math.round(memBytes/1024)+' KB':'Remembered places: none yet';
-    bagEl.textContent=bagText();
+    bagEl.textContent=bagText();clockEl.textContent=clockText()+(timeSpeed>1?' · '+timeSpeed+'× speed':'');
   }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-window.__cw={P,get memory(){return memory},get memBytes(){return memBytes},get act(){return act.length},look:i=>{styleI=i;lookBtn.textContent='Look: '+STYLES[i].name;sizeLook()},get tick(){return tickN},rigs:()=>Object.fromEntries(Object.entries(RIGS).map(([k,r])=>[k,r.stat])),fox:k=>setFoxBtn(k),get wt(){return[wtx,wtz]},joy:(x,y)=>{joyX=x;joyY=y},get lastHit(){return lastHit},colTopAt:(xm,zm)=>{const x=Math.floor(xm*S)-ox,z=Math.floor(zm*S)-oz;return(x<0||z<0||x>=NX||z>=NZ)?null:colTop[z*NX+x]},setTheta:v=>{theta=v}};
+window.__cw={P,set:applySet,get memory(){return memory},get act(){return act.length},rigs:()=>Object.fromEntries(Object.entries(RIGS).map(([k,r])=>[k,r.stat])),
+  joy:(x,y)=>{joyX=x;joyY=y},setTheta:v=>{theta=v},setPhi:v=>{phi=v},setR:v=>{goalR=R=v},setHour:h=>{cycleT=h>=6&&h<18?(h-6)/12*DAY:DAY+((h-18+24)%24)/12*NIGHT},
+  get hour(){return curHour},get yJitter(){return P.y},life:()=>LIFE,vis:()=>{const o={};scene.traverse(x=>{if(x.isGroup&&x.visible&&x.parent===scene&&x.children.length&&x!==fox)o.n=(o.n||0)+1});return o},rain:v=>{if(v!==raining)rainBtn.click()}};
+
 }
 </script>
 </body>
