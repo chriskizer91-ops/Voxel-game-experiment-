@@ -15,6 +15,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#c9e2f2;-webkit-user-s
 canvas{display:block;touch-action:none}
 .hud{position:fixed;left:16px;top:12px;right:16px;color:#fff;pointer-events:none;text-shadow:0 1px 8px rgba(0,0,0,.55)}
 h1{font:400 20px/1.1 Silkscreen,monospace;margin:0}
+.top{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .line{font:12.5px/1.35 system-ui,sans-serif;margin:3px 0 0;font-variant-numeric:tabular-nums}
 .row{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .hud button{pointer-events:auto}
@@ -32,7 +33,7 @@ button:focus-visible{outline:2px solid #fff;outline-offset:2px}
 <body>
 <canvas id="c"></canvas>
 <div class="hud">
-  <h1>Creek World</h1>
+  <div class="top"><h1>Creek World</h1><button id="look">Look: Clean</button></div>
   <p class="line" id="stats">Building…</p>
   <p class="line" id="mem">Remembered places: none yet</p>
   <p class="line" id="bag">Bag: empty</p>
@@ -506,56 +507,55 @@ function rebuildWater(){
 
 /* ================= the fox: built from smooth shapes, then turned into tiny blocks =================
    FU = one design unit (the old fox's block). FK = blocks per unit, so FK=3 makes each block 1/27 of the old one. */
-const FU=1.6/35,FK=3;
-const FP=hexes([0,0xe2701f,0xf3dcb2,0x5a2e1c,0x6e3f24,0x8b5530,0xd9a92e,0x2f9c86,0x237a68,0x8a5232,0x6b3a22,0x2b1a14,0xf8f4ec,0x1e1414,0xe88a78,0xf08a3a]);
-const [OR,CR,DK,BT,CF,GD,TL,TD,SA,ST,EY,WH,NO,BL,LO]=[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15];
+const FU=1.6/35,FK=1.6;   // FK = blocks per design unit: about 7,000 blocks, like the painted voxel fox
+/* colours picked from Christopher's fox picture */
+const FP=hexes([0,0xe8650a,0xf5d0a3,0x5e2e23,0x91452a,0xa85a34,0xd9a92e,0x3d8f94,0x2c6a70,0x99512f,0x6f3823,0x2b1a14,0xfbf3e6,0x3a1e16,0xf49365,0xf4862a,0xe8c3a8,0xcb5a10]);
+const [OR,CR,DK,BT,CF,GD,TL,TD,SA,ST,EY,WH,NO,BL,LO,EI,TA]=[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17];
 const ell=(x,y,z,cx,cy,cz,rx,ry,rz)=>sq((x-cx)/rx)+sq((y-cy)/ry)+sq((z-cz)/rz)<=1;
+const sell=(x,y,z,cx,cy,cz,rx,ry,rz,p)=>Math.pow(Math.abs((x-cx)/rx),p)+Math.pow(Math.abs((y-cy)/ry),p)+Math.pow(Math.abs((z-cz)/rz),p);
+const fuzz=(x,y,z)=>hr(Math.floor(x*FK)*7+Math.floor(z*FK)*131,Math.floor(y*FK),9)-.5;
 function capD(x,y,z,ax,ay,az,bx,by,bz){const ux=bx-ax,uy=by-ay,uz=bz-az,t=Math.max(0,Math.min(1,((x-ax)*ux+(y-ay)*uy+(z-az)*uz)/(ux*ux+uy*uy+uz*uz)));return Math.hypot(x-ax-ux*t,y-ay-uy*t,z-az-uz*t)}
 function rbox(x,y,z,cx,cy,cz,hx,hy,hz,r){const dx=Math.abs(x-cx),dy=Math.abs(y-cy),dz=Math.abs(z-cz);if(dx>hx||dy>hy||dz>hz)return false;return Math.hypot(Math.max(dx-hx+r,0),Math.max(dy-hy+r,0),Math.max(dz-hz+r,0))<=r}
 function ear(x,y,z){
-  const bx=3.3,by=24.2,bz=5.6,ax=1.3-bx,ay=33.6-by,L2=ax*ax+ay*ay,t=((x-bx)*ax+(y-by)*ay)/L2;
+  const bx=3.2,by=24.4,bz=5.8,ax=1.2-bx,ay=33.6-by,L2=ax*ax+ay*ay,t=((x-bx)*ax+(y-by)*ay)/L2;
   if(t<0||t>1)return 0;
-  const rr=2.7*(1-t)+.2,dxy=Math.abs((x-bx)*ay-(y-by)*ax)/Math.sqrt(L2),dz=(z-bz)/.42;
+  const rr=2.9*(1-t)+.25,dxy=Math.abs((x-bx)*ay-(y-by)*ax)/Math.sqrt(L2),dz=(z-bz)/.5;
   if(dxy*dxy+dz*dz>rr*rr)return 0;
-  if(t>.66)return DK;if(z>bz+.3&&dxy<rr*.6&&t<.62)return CR;return OR;
+  if(t>.7)return DK;if(z>bz+.3&&dxy<rr*.62&&t<.66)return EI;return OR;
 }
+function cheek(x,y,z){const v=sell(x,y,z,1.1,18.9,7.4,2.4,1.8,2.4,2);return v<=1+.6*fuzz(x,y,z)?((y<19.4||x<.6)?WH:OR):0}
 function foxBody(x,y,z){
-  if(ell(x,y,z,7.5,19.9,11.9,.95,.7,.65))return NO;
-  if(ell(x,y,z,7.5,18.6,10.2,2.6,1.85,1.95)){
-    if(z>11&&Math.abs(y-17.75)<.33&&Math.abs(x-7.5)<1.2)return EY;
-    if(z>10.6&&Math.abs(Math.abs(x-7.5)-1.3)<.3&&Math.abs(y-18.1)<.35)return EY;
-    return CR;
-  }
-  if(rbox(x,y,z,5.4,13.7,8.95,.65,.65,.3,.15))return GD;
-  if(ell(x,y,z,11.6,9.1,10.55,.4,.4,.3))return GD;
-  if(rbox(x,y,z,11.6,8.6,9.5,2.3,1.9,1.05,.45))return(y>9.5&&z>9.9)?ST:SA;
-  if(capD(x,y,z,4.2,14.6,8.5,11.6,9.8,9)<.45)return ST;
-  if(rbox(x,y,z,9.1,12.4,9,1.1,2.6,.45,.2))return y<10.3?((Math.floor(x*3)&1)?TD:TL):TL;
-  if(y>14.5&&y<16.7&&ell(x,y,z,7.5,15.6,5.9,4.7,1.2,3.8))return TL;
+  if(ell(x,y,z,7.5,19.7,11.5,.95,.7,.6))return NO;
+  if(ell(x,y,z,7.5,18.5,10,2.4,1.6,1.8))return(z>10.9&&Math.abs(y-17.6)<.35&&Math.abs(x-7.5)<1)?EY:WH;
+  if(rbox(x,y,z,11.6,8.6,9.4,2.4,2,1.1,.5))return(y>9.5&&z>9.9)?ST:SA;
+  if(ell(x,y,z,11.6,9.1,10.55,.45,.45,.3))return GD;
+  if(rbox(x,y,z,7.4,12.5,8.4,3.7,2.5,.75,.6))return y<10.4?((Math.floor(x*FK)&1)?TD:TL):TL;   // scarf front
+  if(capD(x,y,z,3.4,13.2,7.7,11.6,9.8,9)<.5)return ST;
+  if(y>14&&y<16.8&&ell(x,y,z,7.5,15.4,5.9,5.2,1.5,4.3))return z<4.5?TD:TL;                     // scarf round the neck
   const e=ear(x,y,z)||ear(15-x,y,z);if(e)return e;
-  if(ell(x,y,z,7.2,26.6,5.6,1.3,1.9,1.2)||ell(x,y,z,8.8,26.2,5.6,1,1.5,1))return OR;
-  if(ell(x,y,z,1.4,18.5,6.8,1.9,1.4,2)||ell(x,y,z,13.6,18.5,6.8,1.9,1.4,2))return y<18.3?CR:OR;
-  if(ell(x,y,z,7.5,21.2,6.3,6.6,4.9,4.7)){
-    const front=z>8.2;
-    for(const ex of[4.6,10.4])if(front&&sq((x-ex)/1.3)+sq((y-21.5)/1.75)<=1)return Math.hypot(x-(ex+.45),y-22.3)<.5?WH:EY;
-    if(front&&Math.abs(y-24.7)<.3&&(Math.abs(x-4.6)<1.3||Math.abs(x-10.4)<1.3))return DK;
-    if(z>7.6&&(Math.hypot(x-3.3,y-19.4)<.75||Math.hypot(x-11.7,y-19.4)<.75))return BL;
-    if(y<20.3&&z>7)return CR;
+  if(ell(x,y,z,7,26.5,5.9,1.5,1.9,1.4)||ell(x,y,z,8.9,26.1,5.7,1.1,1.5,1)||ell(x,y,z,5.9,25.9,6.5,1,1.3,1))return LO;
+  const ch=cheek(x,y,z)||cheek(15-x,y,z);if(ch)return ch;
+  const hv=sell(x,y,z,7.5,21.3,6.4,6.9,5.1,4.9,2.6);
+  if(hv<=1+.1*fuzz(x,y,z)){
+    const front=z>8.4;
+    for(const ex of[4.4,10.6])if(front&&sq((x-ex)/1.35)+sq((y-21.3)/1.6)<=1)return Math.hypot(x-(ex+.45),y-21.9)<.55?WH:EY;
+    if(z>7.4&&(Math.hypot(x-3.1,y-19.5)<.7||Math.hypot(x-11.9,y-19.5)<.7))return BL;
+    if(y<20.2&&z>6.3)return y<18.9?WH:CR;
     if(y>24.6)return LO;
     return OR;
   }
-  if(ell(x,y,z,7.5,11.6,5.6,4.5,4.2,3.2))return(z>7.3&&Math.abs(x-6.9)<2.6&&y<14)?CR:OR;
+  if(ell(x,y,z,7.5,11.4,5.6,4.6,4.4,3.3))return(z>7.2&&Math.abs(x-7)<2.8&&y<13.5)?CR:OR;
   return 0;
 }
 function foxLeg(x,y,z){
-  if(rbox(x,y,z,5,1.4,6.3,2,1.4,3,.7))return BT;
-  if(y>2.6&&y<4.3&&sq((x-5)/2.15)+sq((z-5.8)/2.15)<=1)return(z>7.6&&Math.abs(x-5.9)<.45&&Math.abs(y-3.45)<.45)?GD:CF;
-  if(capD(x,y,z,5,4,5.6,5,9,5.6)<1.45)return OR;
+  if(rbox(x,y,z,5,1.5,6.2,2.1,1.5,3,.8))return BT;
+  if(y>2.7&&y<4.4&&sq((x-5)/2.2)+sq((z-5.8)/2.2)<=1)return(z>7.5&&Math.abs(x-5.9)<.5&&Math.abs(y-3.5)<.5)?GD:CF;
+  if(capD(x,y,z,5,4,5.6,5,9,5.6)<1.55)return OR;
   return 0;
 }
 function foxArm(x,y,z){
-  if(ell(x,y,z,1.5,9.3,5.9,1.45,1.5,1.45))return DK;
-  if(capD(x,y,z,2.7,14.2,5.6,1.7,10.2,5.9)<1.25)return OR;
+  if(ell(x,y,z,1.5,9.3,5.9,1.5,1.55,1.5))return DK;
+  if(capD(x,y,z,2.7,14.2,5.6,1.7,10.2,5.9)<1.3)return OR;
   return 0;
 }
 function foxTail(x,y,z){
@@ -566,16 +566,20 @@ function foxTail(x,y,z){
     const r=1.4+2.6*Math.sin(Math.PI*Math.min(1,t*1.15));
     const d=Math.hypot(x-px,y-py,z-pz)-r;if(d<best){best=d;bt=t}
   }
-  return best<=0?(bt>.74?CR:OR):0;
+  return best<=.35*fuzz(x,y,z)?(bt>.74?(bt>.86?WH:CR):TA):0;
 }
 let foxVox=0,foxFaces=0;
-const fcol=(m,x,y,z,c)=>{const f=1+jit(x,y,z)*.06;c[0]=FP[m*3]*f;c[1]=FP[m*3+1]*f;c[2]=FP[m*3+2]*f};
 function foxPart(fn,box,pivot){
   const X=Math.ceil((box[1]-box[0])*FK),Y=Math.ceil((box[3]-box[2])*FK),Z=Math.ceil((box[5]-box[4])*FK);
   const g=new Uint8Array(X*Y*Z);
   for(let z=0;z<Z;z++)for(let x=0;x<X;x++)for(let y=0;y<Y;y++){
     const m=fn(box[0]+(x+.5)/FK,box[2]+(y+.5)/FK,box[4]+(z+.5)/FK);if(m){g[(z*X+x)*Y+y]=m;foxVox++}
   }
+  /* painted look: lit from above, every block a little different */
+  const fcol=(m,x,y,z,c)=>{
+    const yd=box[2]+(y+.5)/FK,f=.8+.3*Math.min(1,yd/33),j1=jit(x,y,z),j2=jit(x+17,y+5,z+3);
+    c[0]=FP[m*3]*f*(1+j1*.18);c[1]=FP[m*3+1]*f*(1+j1*.1+j2*.14);c[2]=FP[m*3+2]*f*(1+j2*.18);
+  };
   const r=meshRegion(g,X,Y,Z,0,X,0,Z,Y-1,fcol,false);foxFaces+=r.faces;
   const mesh=new THREE.Mesh(r.geo,voxMat);mesh.scale.setScalar(FU/FK);
   mesh.position.set((box[0]-pivot[0])*FU,(box[2]-pivot[1])*FU,(box[4]-pivot[2])*FU);
@@ -583,12 +587,12 @@ function foxPart(fn,box,pivot){
   const pv=new THREE.Group();pv.position.set((pivot[0]-7.5)*FU,pivot[1]*FU,(pivot[2]-5.6)*FU);pv.add(mesh);return pv;
 }
 const fox=new THREE.Group(),foxRig=new THREE.Group();fox.add(foxRig);
-const fBody=foxPart(foxBody,[-.6,15.6,7.2,34.5,.5,13],[7.5,0,5.6]);
+const fBody=foxPart(foxBody,[-1.4,16.4,7,34.5,.5,13],[7.5,0,5.6]);
 const fLegL=foxPart(foxLeg,[2.5,7.5,0,10,3,9.8],[5,9,5.6]);
 const fLegR=foxPart((x,y,z)=>foxLeg(15-x,y,z),[7.5,12.5,0,10,3,9.8],[10,9,5.6]);
 const fArmL=foxPart(foxArm,[-.5,4.3,7.5,15.6,3.8,7.7],[2.7,14.2,5.6]);
 const fArmR=foxPart((x,y,z)=>foxArm(15-x,y,z),[10.7,15.5,7.5,15.6,3.8,7.7],[12.3,14.2,5.6]);
-const fTail=foxPart(foxTail,[9.5,20.5,5.5,21.5,-3.5,5.5],[11.8,8.8,2.8]);
+const fTail=foxPart(foxTail,[9.5,21,5,22,-3.5,5.5],[11.8,8.8,2.8]);
 foxRig.add(fBody,fLegL,fLegR,fArmL,fArmR,fTail);scene.add(fox);
 
 /* ================= the fox walks ================= */
@@ -762,6 +766,49 @@ function bagText(){
   return parts.length?'Bag: '+parts.join(' · '):'Bag: empty, dig to fill it';
 }
 
+
+/* ================= looks: draw the world small, then blow it up with a filter =================
+   Fewer pixels = less work for the phone. The filter adds the style. */
+const STYLES=[
+  {name:'Clean'},
+  {name:'PS1',h:240,levels:31,dither:1,outline:0,toon:0},
+  {name:'Pixel',h:150,levels:7,dither:.7,outline:1,toon:0},
+  {name:'Ink',h:-1,levels:0,dither:0,outline:1,toon:4}];
+let styleI=0;
+const rt=new THREE.WebGLRenderTarget(4,4,{minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter});
+rt.depthTexture=new THREE.DepthTexture(4,4);rt.depthTexture.type=THREE.UnsignedIntType;
+const postMat=new THREE.ShaderMaterial({
+  uniforms:{tC:{value:rt.texture},tD:{value:rt.depthTexture},res:{value:new THREE.Vector2(4,4)},levels:{value:0},dither:{value:0},outline:{value:0},toon:{value:0},near:{value:camera.near},far:{value:camera.far}},
+  vertexShader:'varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}',
+  fragmentShader:`precision highp float;varying vec2 vUv;uniform sampler2D tC,tD;uniform vec2 res;uniform float levels,dither,outline,toon,near,far;
+float lin(float d){float z=d*2.-1.;return 2.*near*far/(far+near-z*(far-near));}
+float b2(vec2 p){p=mod(floor(p),2.);return p.x<.5?(p.y<.5?0.:3.):(p.y<.5?2.:1.);}
+float bayer(vec2 p){return(4.*b2(p)+b2(floor(p*.5)))/16.;}
+void main(){
+  vec3 c=texture2D(tC,vUv).rgb;
+  if(toon>0.){float l=max(max(c.r,c.g),c.b);c*=(ceil(l*toon)/toon)/max(l,1e-3);}
+  if(outline>0.){vec2 px=1./res;float d=lin(texture2D(tD,vUv).r),e=0.;
+    e=max(e,lin(texture2D(tD,vUv+vec2(px.x,0.)).r)-d);e=max(e,lin(texture2D(tD,vUv-vec2(px.x,0.)).r)-d);
+    e=max(e,lin(texture2D(tD,vUv+vec2(0.,px.y)).r)-d);e=max(e,lin(texture2D(tD,vUv-vec2(0.,px.y)).r)-d);
+    c=mix(c,c*.22,smoothstep(.05,.14,e/d)*outline);}
+  if(levels>0.){float t=(bayer(vUv*res)-.5)*dither;c=floor(c*levels+.5+t)/levels;}
+  gl_FragColor=vec4(c,1.);
+}`});
+const postScene=new THREE.Scene(),postCam=new THREE.OrthographicCamera(-1,1,1,-1,0,1);
+postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2,2),postMat));
+function sizeLook(){
+  const st=STYLES[styleI];if(!st.h)return;
+  const h=st.h>0?st.h:Math.round(innerHeight*Math.min(devicePixelRatio||1,2)*.5),w=Math.max(2,Math.round(h*innerWidth/innerHeight));
+  rt.setSize(w,h);const u=postMat.uniforms;u.res.value.set(w,h);u.levels.value=st.levels;u.dither.value=st.dither;u.outline.value=st.outline;u.toon.value=st.toon;
+}
+const lookBtn=document.getElementById('look');
+lookBtn.addEventListener('click',()=>{styleI=(styleI+1)%STYLES.length;lookBtn.textContent='Look: '+STYLES[styleI].name;sizeLook()});
+addEventListener('resize',sizeLook);
+function draw(){
+  if(!styleI){renderer.render(scene,camera);return}
+  renderer.setRenderTarget(rt);renderer.render(scene,camera);renderer.setRenderTarget(null);renderer.render(postScene,postCam);
+}
+
 /* ================= start ================= */
 let ready=false;
 busy.textContent='Building the land around the fox…';busy.style.display='block';
@@ -796,18 +843,18 @@ function frame(now){
     if(raining){for(let k=0;k<RN;k++){const b=k*6;let y=rPos[b+1]-dt*24;if(y<0)y+=24;rPos[b+1]=y;rPos[b+4]=y+.7}
       rGeo.attributes.position.needsUpdate=true;rainLines.position.set(P.x,P.y-4,P.z)}
   }
-  renderer.render(scene,camera);
+  draw();
   fr++;fpsT+=dt;
   if(fpsT>=1&&ready){fps=Math.round(fr/fpsT);fr=0;fpsT=0;
     let tf=waterFaces;for(const f of chunkFaces.values())tf+=f;
-    statsEl.textContent='1/8 blocks · 144×144 m loaded · '+fmt(tf*2)+' triangles · '+fps+' fps';
+    statsEl.textContent=STYLES[styleI].name+' look · 144×144 m loaded · '+fmt(tf*2)+' triangles · '+fps+' fps';
     memEl.textContent=memory.size?'Remembered places: '+memory.size+' tile'+(memory.size>1?'s':'')+' · '+Math.round(memBytes/1024)+' KB':'Remembered places: none yet';
     bagEl.textContent=bagText();
   }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-window.__cw={P,get memory(){return memory},get memBytes(){return memBytes},get act(){return act.length},get tick(){return tickN},foxVox:()=>foxVox,foxFaces:()=>foxFaces,get wt(){return[wtx,wtz]},joy:(x,y)=>{joyX=x;joyY=y},get lastHit(){return lastHit},colTopAt:(xm,zm)=>{const x=Math.floor(xm*S)-ox,z=Math.floor(zm*S)-oz;return(x<0||z<0||x>=NX||z>=NZ)?null:colTop[z*NX+x]},setTheta:v=>{theta=v}};
+window.__cw={P,get memory(){return memory},get memBytes(){return memBytes},get act(){return act.length},look:i=>{styleI=i;lookBtn.textContent='Look: '+STYLES[i].name;sizeLook()},get tick(){return tickN},foxVox:()=>foxVox,foxFaces:()=>foxFaces,get wt(){return[wtx,wtz]},joy:(x,y)=>{joyX=x;joyY=y},get lastHit(){return lastHit},colTopAt:(xm,zm)=>{const x=Math.floor(xm*S)-ox,z=Math.floor(zm*S)-oz;return(x<0||z<0||x>=NX||z>=NZ)?null:colTop[z*NX+x]},setTheta:v=>{theta=v}};
 }
 </script>
 </body>
