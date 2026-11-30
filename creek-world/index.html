@@ -15,7 +15,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#c9e2f2;-webkit-user-s
 canvas{display:block;touch-action:none}
 .hud{position:fixed;left:16px;top:12px;right:16px;color:#fff;pointer-events:none;text-shadow:0 1px 8px rgba(0,0,0,.55)}
 h1{font:400 20px/1.1 Silkscreen,monospace;margin:0}
-.top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.btns{display:flex;gap:6px}.top{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .line{font:12.5px/1.35 system-ui,sans-serif;margin:3px 0 0;font-variant-numeric:tabular-nums}
 .row{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .hud button{pointer-events:auto}
@@ -33,7 +33,7 @@ button:focus-visible{outline:2px solid #fff;outline-offset:2px}
 <body>
 <canvas id="c"></canvas>
 <div class="hud">
-  <div class="top"><h1>Creek World</h1><button id="look">Look: Clean</button></div>
+  <div class="top"><h1>Creek World</h1><span class="btns"><button id="foxb">Fox: Voxel</button><button id="look">Look: Clean</button></span></div>
   <p class="line" id="stats">Building…</p>
   <p class="line" id="mem">Remembered places: none yet</p>
   <p class="line" id="bag">Bag: empty</p>
@@ -568,32 +568,137 @@ function foxTail(x,y,z){
   }
   return best<=.35*fuzz(x,y,z)?(bt>.74?(bt>.86?WH:CR):TA):0;
 }
-let foxVox=0,foxFaces=0;
-function foxPart(fn,box,pivot){
-  const X=Math.ceil((box[1]-box[0])*FK),Y=Math.ceil((box[3]-box[2])*FK),Z=Math.ceil((box[5]-box[4])*FK);
+/* ---- the fox's parts: each is a shape, a box around it (design units) and the joint it swings from ---- */
+const PARTS=[
+  {n:'body',fn:foxBody,box:[-1.4,16.4,7,34.5,.5,13],pv:[7.5,0,5.6]},
+  {n:'legL',fn:foxLeg,box:[2.5,7.5,0,10,3,9.8],pv:[5,9,5.6]},
+  {n:'legR',fn:(x,y,z)=>foxLeg(15-x,y,z),box:[7.5,12.5,0,10,3,9.8],pv:[10,9,5.6]},
+  {n:'armL',fn:foxArm,box:[-.5,4.3,7.5,15.6,3.8,7.7],pv:[2.7,14.2,5.6]},
+  {n:'armR',fn:(x,y,z)=>foxArm(15-x,y,z),box:[10.7,15.5,7.5,15.6,3.8,7.7],pv:[12.3,14.2,5.6]},
+  {n:'tail',fn:foxTail,box:[9.5,21,5,22,-3.5,5.5],pv:[11.8,8.8,2.8]}];
+function pivotGroup(pv){const g=new THREE.Group();g.position.set((pv[0]-7.5)*FU,pv[1]*FU,(pv[2]-5.6)*FU);return g}
+
+/* 1+2: voxel foxes. k = blocks per design unit (1.6 = current, 0.8 = cubes twice as wide) */
+function voxPart(P0,k,stat){
+  const{fn,box,pv}=P0,X=Math.ceil((box[1]-box[0])*k),Y=Math.ceil((box[3]-box[2])*k),Z=Math.ceil((box[5]-box[4])*k);
   const g=new Uint8Array(X*Y*Z);
   for(let z=0;z<Z;z++)for(let x=0;x<X;x++)for(let y=0;y<Y;y++){
-    const m=fn(box[0]+(x+.5)/FK,box[2]+(y+.5)/FK,box[4]+(z+.5)/FK);if(m){g[(z*X+x)*Y+y]=m;foxVox++}
+    const m=fn(box[0]+(x+.5)/k,box[2]+(y+.5)/k,box[4]+(z+.5)/k);if(m){g[(z*X+x)*Y+y]=m;stat.blocks++}
   }
-  /* painted look: lit from above, every block a little different */
-  const fcol=(m,x,y,z,c)=>{
-    const yd=box[2]+(y+.5)/FK,f=.8+.3*Math.min(1,yd/33),j1=jit(x,y,z),j2=jit(x+17,y+5,z+3);
+  const fcol=(m,x,y,z,c)=>{   // painted look: lit from above, every block a little different
+    const yd=box[2]+(y+.5)/k,f=.8+.3*Math.min(1,yd/33),j1=jit(x,y,z),j2=jit(x+17,y+5,z+3);
     c[0]=FP[m*3]*f*(1+j1*.18);c[1]=FP[m*3+1]*f*(1+j1*.1+j2*.14);c[2]=FP[m*3+2]*f*(1+j2*.18);
   };
-  const r=meshRegion(g,X,Y,Z,0,X,0,Z,Y-1,fcol,false);foxFaces+=r.faces;
-  const mesh=new THREE.Mesh(r.geo,voxMat);mesh.scale.setScalar(FU/FK);
-  mesh.position.set((box[0]-pivot[0])*FU,(box[2]-pivot[1])*FU,(box[4]-pivot[2])*FU);
-  mesh.castShadow=true;mesh.receiveShadow=true;
-  const pv=new THREE.Group();pv.position.set((pivot[0]-7.5)*FU,pivot[1]*FU,(pivot[2]-5.6)*FU);pv.add(mesh);return pv;
+  const r=meshRegion(g,X,Y,Z,0,X,0,Z,Y-1,fcol,false);stat.tris+=r.faces*2;
+  const mesh=new THREE.Mesh(r.geo,voxMat);mesh.scale.setScalar(FU/k);
+  mesh.position.set((box[0]-pv[0])*FU,(box[2]-pv[1])*FU,(box[4]-pv[2])*FU);
+  mesh.castShadow=mesh.receiveShadow=true;
+  const grp=pivotGroup(pv);grp.add(mesh);return grp;
 }
-const fox=new THREE.Group(),foxRig=new THREE.Group();fox.add(foxRig);
-const fBody=foxPart(foxBody,[-1.4,16.4,7,34.5,.5,13],[7.5,0,5.6]);
-const fLegL=foxPart(foxLeg,[2.5,7.5,0,10,3,9.8],[5,9,5.6]);
-const fLegR=foxPart((x,y,z)=>foxLeg(15-x,y,z),[7.5,12.5,0,10,3,9.8],[10,9,5.6]);
-const fArmL=foxPart(foxArm,[-.5,4.3,7.5,15.6,3.8,7.7],[2.7,14.2,5.6]);
-const fArmR=foxPart((x,y,z)=>foxArm(15-x,y,z),[10.7,15.5,7.5,15.6,3.8,7.7],[12.3,14.2,5.6]);
-const fTail=foxPart(foxTail,[9.5,21,5,22,-3.5,5.5],[11.8,8.8,2.8]);
-foxRig.add(fBody,fLegL,fLegR,fArmL,fArmR,fTail);scene.add(fox);
+/* 3: faceted cel fox. The same shapes are wrapped in a coarse skin of flat triangles ("surface nets"),
+   lit in three flat bands, with a black outline drawn by a slightly fatter copy turned inside out. */
+const toonRamp=new THREE.DataTexture(new Uint8Array([95,95,95,175,175,175,255,255,255]),3,1,THREE.RGBFormat);
+toonRamp.minFilter=toonRamp.magFilter=THREE.NearestFilter;toonRamp.generateMipmaps=false;toonRamp.needsUpdate=true;
+const celMat=new THREE.MeshToonMaterial({vertexColors:true,gradientMap:toonRamp});
+const hullMat=new THREE.MeshBasicMaterial({color:0x1c120c,side:THREE.BackSide});
+hullMat.onBeforeCompile=sh=>{sh.vertexShader=sh.vertexShader.replace('#include <begin_vertex>','vec3 transformed = vec3( position ) + normal * 0.32;')};
+function celPart(P0,ck,stat){
+  const{fn,box,pv}=P0,pad=1;
+  const X=Math.ceil((box[1]-box[0])*ck)+2*pad+1,Y=Math.ceil((box[3]-box[2])*ck)+2*pad+1,Z=Math.ceil((box[5]-box[4])*ck)+2*pad+1;
+  const I=(x,y,z)=>(z*Y+y)*X+x,F=new Float32Array(X*Y*Z),G=new Float32Array(X*Y*Z);
+  const dx=i=>box[0]+(i-pad)/ck,dy=i=>box[2]+(i-pad)/ck,dz=i=>box[4]+(i-pad)/ck;
+  for(let z=0;z<Z;z++)for(let y=0;y<Y;y++)for(let x=0;x<X;x++)F[I(x,y,z)]=fn(dx(x),dy(y),dz(z))?1:0;
+  for(let z=1;z<Z-1;z++)for(let y=1;y<Y-1;y++)for(let x=1;x<X-1;x++){let s=0;for(let c=-1;c<=1;c++)for(let b=-1;b<=1;b++)for(let a=-1;a<=1;a++)s+=F[I(x+a,y+b,z+c)];G[I(x,y,z)]=s/27}
+  const vid=new Int32Array(X*Y*Z).fill(-1),V=[];
+  const E=[[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],[4,6],[5,7],[0,4],[1,5],[2,6],[3,7]],C=[[0,0,0],[1,0,0],[0,1,0],[1,1,0],[0,0,1],[1,0,1],[0,1,1],[1,1,1]];
+  for(let z=0;z<Z-1;z++)for(let y=0;y<Y-1;y++)for(let x=0;x<X-1;x++){
+    const v=C.map(c=>G[I(x+c[0],y+c[1],z+c[2])]);let ins=0;for(const q of v)if(q>.5)ins++;
+    if(!ins||ins===8)continue;
+    let sx=0,sy=0,sz=0,n=0;
+    for(const[e0,e1]of E){const a=v[e0],b=v[e1];if((a>.5)===(b>.5))continue;const t=(.5-a)/(b-a);
+      sx+=C[e0][0]+(C[e1][0]-C[e0][0])*t;sy+=C[e0][1]+(C[e1][1]-C[e0][1])*t;sz+=C[e0][2]+(C[e1][2]-C[e0][2])*t;n++}
+    vid[I(x,y,z)]=V.length/3;V.push(dx(x+sx/n)-pv[0],dy(y+sy/n)-pv[1],dz(z+sz/n)-pv[2]);
+  }
+  const T=[];
+  for(let z=1;z<Z-1;z++)for(let y=1;y<Y-1;y++)for(let x=1;x<X-1;x++){
+    const g0=G[I(x,y,z)]>.5;
+    for(let a=0;a<3;a++){
+      const nx=x+(a===0),ny=y+(a===1),nz=z+(a===2);if(nx>=X||ny>=Y||nz>=Z)continue;
+      if(g0===(G[I(nx,ny,nz)]>.5))continue;
+      let q;
+      if(a===0)q=[I(x,y-1,z-1),I(x,y,z-1),I(x,y,z),I(x,y-1,z)];
+      else if(a===1)q=[I(x-1,y,z-1),I(x,y,z-1),I(x,y,z),I(x-1,y,z)];
+      else q=[I(x-1,y-1,z),I(x,y-1,z),I(x,y,z),I(x-1,y,z)];
+      q=q.map(c=>vid[c]);if(q.some(c=>c<0))continue;
+      const p=i=>[V[i*3],V[i*3+1],V[i*3+2]],A=p(q[0]),B=p(q[1]),Cc=p(q[2]);
+      const u=[B[0]-A[0],B[1]-A[1],B[2]-A[2]],w=[Cc[0]-A[0],Cc[1]-A[1],Cc[2]-A[2]];
+      const nn=[u[1]*w[2]-u[2]*w[1],u[2]*w[0]-u[0]*w[2],u[0]*w[1]-u[1]*w[0]];
+      if((nn[a]>0)!==g0)q.reverse();          // face outward
+      T.push(q[0],q[1],q[2],q[0],q[2],q[3]);
+    }
+  }
+  const ig=new THREE.BufferGeometry();ig.setAttribute('position',new THREE.Float32BufferAttribute(V,3));ig.setIndex(T);ig.computeVertexNormals();
+  const fg=ig.toNonIndexed();fg.computeVertexNormals();
+  const pos=fg.attributes.position.array,nor=fg.attributes.normal.array,col=new Float32Array(pos.length);
+  for(let t=0;t<pos.length;t+=9){
+    const cx=(pos[t]+pos[t+3]+pos[t+6])/3+pv[0],cy=(pos[t+1]+pos[t+4]+pos[t+7])/3+pv[1],cz=(pos[t+2]+pos[t+5]+pos[t+8])/3+pv[2];
+    const n0=nor[t],n1=nor[t+1],n2=nor[t+2];
+    let m=0;for(const d of[.3,.7,1.2]){m=fn(cx-n0*d,cy-n1*d,cz-n2*d);if(m)break}
+    if(!m)m=OR;const f=1+(jit(t,7,3))*.05;
+    for(let k=0;k<3;k++){col[t+k*3]=FP[m*3]*f;col[t+k*3+1]=FP[m*3+1]*f;col[t+k*3+2]=FP[m*3+2]*f}
+  }
+  fg.setAttribute('color',new THREE.BufferAttribute(col,3));stat.tris+=pos.length/9;
+  const mesh=new THREE.Mesh(fg,celMat),hull=new THREE.Mesh(ig,hullMat);
+  mesh.scale.setScalar(FU);hull.scale.setScalar(FU);mesh.castShadow=true;mesh.receiveShadow=true;hull.userData.hull=true;
+  const grp=pivotGroup(pv);grp.add(mesh,hull);return grp;
+}
+function makeRig(kind,arg){
+  const stat={blocks:0,tris:0},root=new THREE.Group(),parts={};
+  for(const P0 of PARTS){const g=kind==='vox'?voxPart(P0,arg,stat):celPart(P0,arg,stat);parts[P0.n]=g;root.add(g)}
+  return{root,parts,stat};
+}
+const fox=new THREE.Group();scene.add(fox);
+const RIGS={Voxel:makeRig('vox',1.6),Chunky:makeRig('vox',.8),Cel:makeRig('cel',1.5)};
+for(const r of Object.values(RIGS)){r.root.visible=false;fox.add(r.root)}
+
+/* 4: 3D pixel art. The cel fox is drawn on its own into a tiny 56 x 72 picture from where the camera is,
+   then that picture is stood up in the world facing the camera, with hard pixels and a dark outline. */
+const PIXW=56,PIXH=72,PIXM=2.2/PIXH;
+const pixRT=new THREE.WebGLRenderTarget(PIXW,PIXH,{minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter});
+const pixCam=new THREE.OrthographicCamera(-PIXW*PIXM/2,PIXW*PIXM/2,PIXH*PIXM/2,-PIXH*PIXM/2,.1,40);pixCam.layers.set(1);
+const pixPlane=new THREE.Mesh(new THREE.PlaneGeometry(PIXW*PIXM,PIXH*PIXM),new THREE.ShaderMaterial({
+  uniforms:{t:{value:pixRT.texture},res:{value:new THREE.Vector2(PIXW,PIXH)}},
+  vertexShader:'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader:`varying vec2 vUv;uniform sampler2D t;uniform vec2 res;
+void main(){vec2 px=1./res;vec4 c=texture2D(t,vUv);
+  if(c.a<.5){float n=max(max(texture2D(t,vUv+vec2(px.x,0.)).a,texture2D(t,vUv-vec2(px.x,0.)).a),max(texture2D(t,vUv+vec2(0.,px.y)).a,texture2D(t,vUv-vec2(0.,px.y)).a));
+    if(n<.5)discard;gl_FragColor=vec4(.11,.07,.05,1.);return;}
+  vec3 q=floor(c.rgb*6.+.5)/6.;gl_FragColor=vec4(q,1.);}`}));
+pixPlane.visible=false;scene.add(pixPlane);
+const blob=new THREE.Mesh(new THREE.CircleGeometry(.45,20),new THREE.MeshBasicMaterial({color:0,transparent:true,opacity:.28,depthWrite:false}));
+blob.rotation.x=-Math.PI/2;blob.visible=false;scene.add(blob);
+hemi.layers.enable(1);sun.layers.enable(1);
+const pixCenter=new THREE.Vector3(),pixDir=new THREE.Vector3();
+function drawPixelFox(){
+  pixCenter.set(P.x,P.y+1.0,P.z);
+  pixDir.copy(camera.position).sub(pixCenter).normalize();
+  pixCam.position.copy(pixCenter).addScaledVector(pixDir,12);pixCam.lookAt(pixCenter);
+  pixPlane.position.copy(pixCenter);pixPlane.quaternion.copy(pixCam.quaternion);
+  blob.position.set(P.x,P.y+.02,P.z);
+  const bg=scene.background,fg=scene.fog,cc=renderer.getClearColor(new THREE.Color()),ca=renderer.getClearAlpha();
+  scene.background=null;scene.fog=null;renderer.shadowMap.autoUpdate=false;
+  renderer.setRenderTarget(pixRT);renderer.setClearColor(0,0);renderer.clear();renderer.render(scene,pixCam);
+  renderer.setRenderTarget(null);renderer.setClearColor(cc,ca);
+  scene.background=bg;scene.fog=fg;renderer.shadowMap.autoUpdate=true;
+}
+const FOXES=['Voxel','Chunky','Cel','Pixel'];let foxKind='Voxel',rig=RIGS.Voxel;
+function setFox(k){
+  foxKind=k;for(const r of Object.values(RIGS))r.root.visible=false;
+  rig=k==='Pixel'?RIGS.Cel:RIGS[k];rig.root.visible=true;
+  const layer=k==='Pixel'?1:0;RIGS.Cel.root.traverse(o=>{o.layers.set(layer);if(o.userData.hull)o.visible=k!=='Pixel'});
+  pixPlane.visible=blob.visible=k==='Pixel';
+}
+setFox('Voxel');
 
 /* ================= the fox walks ================= */
 const P={x:0,y:20,z:0,vy:0,yaw:0,ground:false,phase:0,wet:false};
@@ -638,9 +743,9 @@ function updateFox(dt){
   /* walk cycle */
   const moving=spd>.2;P.phase+=dt*(moving?spd*2.4:0);
   const sw=moving?Math.sin(P.phase)*.7*Math.min(1,spd/3):0;
-  fLegL.rotation.x=sw;fLegR.rotation.x=-sw;fArmL.rotation.x=-sw*.8;fArmR.rotation.x=sw*.8;
-  fTail.rotation.y=Math.sin(performance.now()*.003+P.phase*.5)*.25;
-  foxRig.position.y=moving?Math.abs(Math.sin(P.phase))*.05:Math.sin(performance.now()*.002)*.01;
+  const rp=rig.parts;rp.legL.rotation.x=sw;rp.legR.rotation.x=-sw;rp.armL.rotation.x=-sw*.8;rp.armR.rotation.x=sw*.8;
+  rp.tail.rotation.y=Math.sin(performance.now()*.003+P.phase*.5)*.25;
+  rig.root.position.y=moving?Math.abs(Math.sin(P.phase))*.05:Math.sin(performance.now()*.002)*.01;
   fox.position.set(P.x,P.y,P.z);fox.rotation.y=P.yaw;
 }
 
@@ -801,7 +906,9 @@ function sizeLook(){
   const h=st.h>0?st.h:Math.round(innerHeight*Math.min(devicePixelRatio||1,2)*.5),w=Math.max(2,Math.round(h*innerWidth/innerHeight));
   rt.setSize(w,h);const u=postMat.uniforms;u.res.value.set(w,h);u.levels.value=st.levels;u.dither.value=st.dither;u.outline.value=st.outline;u.toon.value=st.toon;
 }
-const lookBtn=document.getElementById('look');
+const lookBtn=document.getElementById('look'),foxBtn=document.getElementById('foxb');
+function setFoxBtn(k){setFox(k);foxBtn.textContent='Fox: '+k}
+foxBtn.addEventListener('click',()=>setFoxBtn(FOXES[(FOXES.indexOf(foxKind)+1)%FOXES.length]));
 lookBtn.addEventListener('click',()=>{styleI=(styleI+1)%STYLES.length;lookBtn.textContent='Look: '+STYLES[styleI].name;sizeLook()});
 addEventListener('resize',sizeLook);
 function draw(){
@@ -843,6 +950,7 @@ function frame(now){
     if(raining){for(let k=0;k<RN;k++){const b=k*6;let y=rPos[b+1]-dt*24;if(y<0)y+=24;rPos[b+1]=y;rPos[b+4]=y+.7}
       rGeo.attributes.position.needsUpdate=true;rainLines.position.set(P.x,P.y-4,P.z)}
   }
+  if(ready&&foxKind==='Pixel')drawPixelFox();
   draw();
   fr++;fpsT+=dt;
   if(fpsT>=1&&ready){fps=Math.round(fr/fpsT);fr=0;fpsT=0;
@@ -854,7 +962,7 @@ function frame(now){
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-window.__cw={P,get memory(){return memory},get memBytes(){return memBytes},get act(){return act.length},look:i=>{styleI=i;lookBtn.textContent='Look: '+STYLES[i].name;sizeLook()},get tick(){return tickN},foxVox:()=>foxVox,foxFaces:()=>foxFaces,get wt(){return[wtx,wtz]},joy:(x,y)=>{joyX=x;joyY=y},get lastHit(){return lastHit},colTopAt:(xm,zm)=>{const x=Math.floor(xm*S)-ox,z=Math.floor(zm*S)-oz;return(x<0||z<0||x>=NX||z>=NZ)?null:colTop[z*NX+x]},setTheta:v=>{theta=v}};
+window.__cw={P,get memory(){return memory},get memBytes(){return memBytes},get act(){return act.length},look:i=>{styleI=i;lookBtn.textContent='Look: '+STYLES[i].name;sizeLook()},get tick(){return tickN},rigs:()=>Object.fromEntries(Object.entries(RIGS).map(([k,r])=>[k,r.stat])),fox:k=>setFoxBtn(k),get wt(){return[wtx,wtz]},joy:(x,y)=>{joyX=x;joyY=y},get lastHit(){return lastHit},colTopAt:(xm,zm)=>{const x=Math.floor(xm*S)-ox,z=Math.floor(zm*S)-oz;return(x<0||z<0||x>=NX||z>=NZ)?null:colTop[z*NX+x]},setTheta:v=>{theta=v}};
 }
 </script>
 </body>
